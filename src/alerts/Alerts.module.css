@@ -1,0 +1,130 @@
+/* The window is transparent and a little bigger than the card, so the
+   card's shadow and its spring animation have room. */
+.stage {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 14px;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow: 0 6px 16px rgb(40 30 90 / 0.25);
+  cursor: default;
+}
+
+.toastText {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.toastText strong,
+.toastText span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toastText strong {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.toastText span {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--track);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.popup {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-5);
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow: 0 8px 20px rgb(40 30 90 / 0.28);
+  text-align: center;
+}
+
+.popup h1 {
+  margin: var(--space-2) 0 0;
+  font-size: 21px;
+  font-weight: 900;
+  line-height: 1.2;
+}
+
+.popup p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.popup .note {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.popup .error {
+  color: var(--danger);
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  width: 100%;
+  margin-top: var(--space-3);
+}
+
+.option,
+.done {
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.option {
+  background: var(--track);
+  color: var(--text);
+}
+
+.done {
+  grid-column: 1 / -1;
+  background: var(--active);
+  color: #fff;
+}
+
+.option:disabled,
+.done:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

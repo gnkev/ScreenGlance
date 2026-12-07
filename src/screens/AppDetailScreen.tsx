@@ -1,6 +1,8 @@
 import { AppEditForm } from "../components/AppEditForm";
 import { AppIcon } from "../components/AppIcon";
 import { Card } from "../components/Card";
+import { LimitBar } from "../components/LimitBar";
+import { LimitEditor } from "../components/LimitEditor";
 import { CategoryChip } from "../components/CategoryChip";
 import { type Bar, StackedBars } from "../components/charts/StackedBars";
 import { Tooltip } from "../components/timeline/Tooltip";
@@ -9,10 +11,11 @@ import { api } from "../lib/api";
 import { CATEGORY_COLORS } from "../lib/categories";
 import { addDays, dayLabel } from "../lib/dates";
 import { formatDuration } from "../lib/format";
+import { appliesOn, limitSec, remainingText, useAppLimit } from "../lib/limits";
 import { reload as reloadToday, selectUsage, upsertApp, useLive } from "../lib/liveUsage";
 import { useNavigation } from "../lib/navigation";
 import { usePolling } from "../lib/usePolling";
-import type { AppDetail, DaySummary } from "../types/api";
+import type { AppDetail, AppInfo, DaySummary } from "../types/api";
 import detail from "./AppDetailScreen.module.css";
 import styles from "./Screen.module.css";
 import { Stat } from "./Stat";
@@ -97,14 +100,46 @@ export function AppDetailScreen({ appId }: { appId: number }) {
             onSaved={onSaved}
           />
         </Card>
-        <Card title="Daily limit">
-          <p className={styles.muted}>
-            Time limits are coming soon: set a daily budget for {app.name} and get a gentle nudge
-            (or a firm stop) when you reach it.
-          </p>
-        </Card>
+        <LimitCard app={app} usedSec={todayUsage.activeSec} />
       </div>
     </div>
+  );
+}
+
+/** This app's daily limit: a live bar and the editor (or a form to add one). */
+function LimitCard({ app, usedSec }: { app: AppInfo; usedSec: number }) {
+  const limit = useAppLimit(app.appId);
+  const day = useLive((s) => s.day);
+  const total = limit ? limitSec(limit) : 0;
+  const today = limit !== undefined && appliesOn(limit, day);
+  return (
+    <Card title="Daily limit" aside={today && remainingText(usedSec, total)}>
+      {limit ? (
+        <div className={detail.limitBar}>
+          <LimitBar usedSec={today ? usedSec : 0} limitSec={total} size="large" />
+          <span className={styles.muted}>
+            {today
+              ? `${formatDuration(usedSec)} of ${formatDuration(total)} today`
+              : "Not on today"}
+            {limit.extraMinutes > 0 && ` (${limit.extraMinutes}m added)`}
+          </span>
+        </div>
+      ) : (
+        <p className={styles.muted}>
+          Give {app.name} a daily budget: a heads-up at 90% and a friendly popup when time’s up.
+        </p>
+      )}
+      {/* key: start fresh when the limit is added, removed or changed elsewhere */}
+      <LimitEditor
+        key={
+          limit
+            ? `${limit.id}|${limit.minutes}|${limit.daysMask}|${limit.mode}|${limit.enabled}`
+            : "new"
+        }
+        limit={limit}
+        app={app}
+      />
+    </Card>
   );
 }
 

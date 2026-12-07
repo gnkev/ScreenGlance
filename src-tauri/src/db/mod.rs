@@ -1,5 +1,6 @@
 //! SQLite storage (SPEC §6), in `%APPDATA%\ScreenGlance\data.db`.
 
+pub mod limits;
 pub mod migrations;
 pub mod queries;
 

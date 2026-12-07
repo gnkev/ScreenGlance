@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "alerts",
+  "description": "Limit toast and popup windows: they may close themselves",
+  "windows": ["toast", "limit-popup"],
+  "permissions": ["core:default", "core:window:allow-close"]
+}

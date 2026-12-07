@@ -6,7 +6,7 @@ limits and a desktop widget.
 
 **All data stays on your PC.** No accounts, no telemetry, no network calls.
 
-> Status: early development (Phase 3, the dashboard). See [SPEC.md](SPEC.md) for the full plan.
+> Status: early development (Phase 4, time limits). See [SPEC.md](SPEC.md) for the full plan.
 
 ## Features
 
@@ -29,11 +29,14 @@ Working now:
   categories, and a month/year history
 - **Apps:** search and filter every app seen; each app has a 30-day history, launches per day,
   and settings to rename, recategorize or hide it (hidden apps are left out of all totals)
+- **Limits:** daily time budgets for an app, a category or the whole PC, on the days you pick.
+  Bars fill live (green, amber at 70%, coral at 90%); at 90% a toast says how much time is left,
+  and at 100% a popup offers "5 more minutes", "Add 30 min" or "OK, I'm done". Strict mode
+  minimizes the app whenever it's opened until you add time; it never closes anything.
 - Animations respect Windows' "Animation effects" setting (off means quick fades only)
 
 Planned:
 
-- Per-app, per-category and whole-PC time limits with gentle or strict mode
 - Draggable desktop widget with a daily personalized message and an OLED-friendly mode
 
 ## Requirements
@@ -96,15 +99,28 @@ The first of these that gives a name wins:
 Names are checked again at every start, so a game installed later through a launcher still gets
 its real name. All of this is read locally; nothing is looked up online.
 
+## How limits work
+
+- Limits count active time only; idle time and hidden apps don't count.
+- They're checked every second in the background, with or without the dashboard open.
+- Each alert shows at most once per limit per day. Adding time brings the popup back when the
+  extra time runs out. Editing a limit starts its alerts over for the day.
+- The toast and popup stay on top but don't take the keyboard from what you're typing in.
+- Strict mode is for app and category limits. Pausing tracking from the tray also pauses it.
+- Games in exclusive fullscreen draw over every window, so alerts may only appear after alt-tab
+  (strict mode still minimizes the game).
+
 ## Project layout
 
 ```
 src/                     React + TypeScript front end
-  screens/               Today, Week, Apps and App detail screens
-  components/            sidebar, cards, app rows, app icon (or monogram), app settings form
+  screens/               Today, Week, Apps, Limits and App detail screens
+  alerts/                the limit toast and popup (separate small windows)
+  components/            sidebar, cards, app rows, app icon (or monogram), app settings form,
+                         limit bar and limit editor
   components/charts/     category ring and stacked bar chart (plain SVG/CSS)
   components/timeline/   day/week/month/year timeline and its tooltip
-  lib/                   API wrappers, live usage store, navigation, formatting, dates,
+  lib/                   API wrappers, live usage and limits stores, navigation, formatting, dates,
                          categories, monograms, animation
   styles/                design tokens (colors, radii, spacing)
   types/api.ts           types shared with the Rust backend
@@ -116,7 +132,9 @@ src-tauri/src/           Rust backend (Tauri 2)
   launches.rs            launch detection
   timeline.rs            builds timeline blocks for the dashboard
   summary.rs             hourly and daily totals by category
-  db/                    SQLite schema, migrations and queries
+  limits.rs              which limits apply, how much is used, which alerts are due
+  alerts.rs              creates and places the toast and popup windows
+  db/                    SQLite schema, migrations and queries (limits in db/limits.rs)
   commands.rs            commands the UI calls (it also listens to the `usage:tick` and
                          `app:new` events, sent only while the dashboard is open)
   tray.rs, dashboard.rs  tray menu and the on-demand dashboard window

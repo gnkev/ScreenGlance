@@ -2,7 +2,11 @@ import { createContext, useContext } from "react";
 
 /** The screens. No router library: there are only a handful, and none need URLs. */
 export type Route =
-  { name: "today" } | { name: "week" } | { name: "apps" } | { name: "app"; appId: number };
+  | { name: "today" }
+  | { name: "week" }
+  | { name: "apps" }
+  | { name: "limits" }
+  | { name: "app"; appId: number };
 
 export interface Navigation {
   route: Route;

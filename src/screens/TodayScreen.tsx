@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { AnimatedValue } from "../components/AnimatedValue";
 import { AppRow } from "../components/AppRow";
 import { Card } from "../components/Card";
+import { LimitBar } from "../components/LimitBar";
 import { CategoryRing } from "../components/charts/CategoryRing";
 import { type Bar, StackedBars } from "../components/charts/StackedBars";
 import { DayStrip, HourAxis } from "../components/timeline/DayStrip";
@@ -12,6 +13,7 @@ import { api } from "../lib/api";
 import { CATEGORIES, CATEGORY_COLORS } from "../lib/categories";
 import { rangeTitle } from "../lib/dates";
 import { formatClock, formatDuration, formatHour } from "../lib/format";
+import { appliesOn, limitSec, remainingText, useAppLimit } from "../lib/limits";
 import { selectApp, selectUsage, useLive } from "../lib/liveUsage";
 import { stagger } from "../lib/motion";
 import { useNavigation } from "../lib/navigation";
@@ -136,14 +138,20 @@ function LiveAppRow({ appId }: { appId: number }) {
   const topSec = useLive((s) =>
     s.order[0] === undefined ? 0 : (s.usage.get(s.order[0])?.activeSec ?? 0),
   );
+  const limit = useAppLimit(appId);
+  const day = useLive((s) => s.day);
   const { navigate } = useNavigation();
   if (!app) return null;
+  const launches = `${usage.launches} ${usage.launches === 1 ? "launch" : "launches"}`;
+  // With a limit on today, the bar shows the limit instead of the share.
+  const limited = limit && appliesOn(limit, day) ? limitSec(limit) : null;
   return (
     <AppRow
       app={app}
       value={<AnimatedValue value={usage.activeSec} />}
-      detail={`${usage.launches} ${usage.launches === 1 ? "launch" : "launches"}`}
+      detail={limited ? remainingText(usage.activeSec, limited) : launches}
       share={topSec > 0 ? usage.activeSec / topSec : 0}
+      bar={limited ? <LimitBar usedSec={usage.activeSec} limitSec={limited} /> : undefined}
       onClick={() => navigate({ name: "app", appId })}
     />
   );

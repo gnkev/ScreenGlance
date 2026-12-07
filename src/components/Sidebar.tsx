@@ -24,6 +24,11 @@ const ITEMS: { route: Route; label: string; icon: ReactNode }[] = [
     label: "Apps",
     icon: <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
   },
+  {
+    route: { name: "limits" },
+    label: "Limits",
+    icon: <path d="M6 2h12M6 22h12M17 2v4a5 5 0 0 1-10 0V2M7 22v-4a5 5 0 0 1 10 0v4" />,
+  },
 ];
 
 export function Sidebar() {

@@ -19,9 +19,11 @@ use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::db::limits as limit_db;
 use crate::db::queries::{self, Usage};
 use crate::identity::names;
 use crate::launches::LaunchDetector;
+use crate::limits::{self, Categories, DONE, DayLog, Limit, LimitAlert, Scope};
 use crate::platform::{Platform, SystemEvent, exe_file_name};
 use crate::{lock, unix_now};
 use day::{DayBoundaries, DayClock, SystemZone};
@@ -34,6 +36,9 @@ const LAUNCH_POLL_EVERY_TICKS: u64 = 3;
 const FLUSH_EVERY_TICKS: u64 = 30;
 const MAX_GAP_SEC: i64 = 60;
 const LAUNCH_WINDOW_GRACE_SEC: i64 = 30;
+/// A strict limit minimizes its app at most this often, so an app that
+/// won't minimize can't make the popup flicker every second.
+const BLOCK_EVERY_SEC: i64 = 3;
 
 pub struct TrackerConfig {
     pub idle_threshold_sec: i64,
@@ -43,6 +48,8 @@ pub struct TrackerConfig {
     pub on_new_apps: NewAppsListener,
     /// Called every second while live updates are on (dashboard open).
     pub on_usage: UsageListener,
+    /// Called when a limit reaches 90% or 100%, or a strict limit minimizes an app.
+    pub on_limit: LimitListener,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +66,8 @@ pub enum TrackerMsg {
     Flush(Sender<()>),
     /// Turns the 1-second [`UsageTick`]s on (dashboard open) or off.
     Live(bool),
+    /// Limits, time added to them or app categories changed: reload them.
+    LimitsChanged,
     Shutdown,
 }
 
@@ -105,6 +114,7 @@ pub struct AppUsage {
 pub type StatusListener = Box<dyn Fn(&TrackerStatus) + Send>;
 pub type UsageListener = Box<dyn Fn(&UsageTick) + Send>;
 pub type NewAppsListener = Box<dyn Fn(Vec<i64>) + Send>;
+pub type LimitListener = Box<dyn Fn(LimitAlert) + Send>;
 
 /// Cheap handle to the tracker thread, kept in Tauri's managed state.
 pub struct TrackerHandle {
@@ -124,6 +134,10 @@ impl TrackerHandle {
 
     pub fn set_live(&self, on: bool) {
         let _ = self.tx.send(TrackerMsg::Live(on));
+    }
+
+    pub fn limits_changed(&self) {
+        let _ = self.tx.send(TrackerMsg::LimitsChanged);
     }
 
     /// Asks the tracker to save, and waits up to `timeout` for it to finish.
@@ -191,6 +205,25 @@ struct SavedUsage {
     day: NaiveDate,
     usage: HashMap<i64, Usage>,
     hidden: HashSet<i64>,
+    categories: Categories,
+}
+
+/// Today's limits and what has happened to them, read once per day or change.
+struct LimitState {
+    day: NaiveDate,
+    /// `day` as stored in the database.
+    key: String,
+    limits: Vec<Limit>,
+    log: DayLog,
+}
+
+/// An alert to send once the limit checks are done.
+struct Due {
+    limit_id: i64,
+    threshold: i64,
+    used_sec: i64,
+    limit_sec: i64,
+    blocked: bool,
 }
 
 struct Worker<P> {
@@ -210,6 +243,7 @@ struct Worker<P> {
     on_status: StatusListener,
     on_new_apps: NewAppsListener,
     on_usage: UsageListener,
+    on_limit: LimitListener,
     live: bool,
     /// Today's saved usage, read once per save rather than every second.
     saved_usage: Option<SavedUsage>,
@@ -218,6 +252,10 @@ struct Worker<P> {
     /// (exe, display name) of the foreground app, so the name isn't read
     /// from the database every tick. Cleared on flush to pick up renames.
     foreground_name: Option<(String, String)>,
+    /// `None` until first needed, and after limits change.
+    limits: Option<LimitState>,
+    /// Limit id → when its strict mode last minimized the app.
+    last_block: HashMap<i64, i64>,
 }
 
 impl<P: Platform> Worker<P> {
@@ -246,10 +284,13 @@ impl<P: Platform> Worker<P> {
             on_status,
             on_new_apps: config.on_new_apps,
             on_usage: config.on_usage,
+            on_limit: config.on_limit,
             live: false,
             saved_usage: None,
             last_usage: None,
             foreground_name: None,
+            limits: None,
+            last_block: HashMap::new(),
         }
     }
 
@@ -340,8 +381,12 @@ impl<P: Platform> Worker<P> {
                 self.live = on;
                 self.last_usage = None;
                 if on {
-                    self.publish_usage(now);
+                    self.update_usage(now);
                 }
+            }
+            TrackerMsg::LimitsChanged => {
+                self.limits = None;
+                self.saved_usage = None; // also re-reads categories
             }
             TrackerMsg::Shutdown => {}
         }
@@ -372,9 +417,7 @@ impl<P: Platform> Worker<P> {
         if self.ticks.is_multiple_of(FLUSH_EVERY_TICKS) {
             self.flush(now);
         }
-        if self.live {
-            self.publish_usage(now);
-        }
+        self.update_usage(now);
     }
 
     /// The foreground exe, or `None` if nothing countable is in front.
@@ -439,9 +482,28 @@ impl<P: Platform> Worker<P> {
         self.last_status = Some(status);
     }
 
-    /// Sends a [`UsageTick`]: saved totals plus what's not saved yet.
-    fn publish_usage(&mut self, now: i64) {
+    /// Works out today's usage when something needs it (the dashboard is
+    /// open, or a limit applies today), then checks limits and publishes it.
+    fn update_usage(&mut self, now: i64) {
         let day = self.clock.day_of(now);
+        let check_limits = self.limits_apply(day);
+        if !self.live && !check_limits {
+            return;
+        }
+        let Some(usage) = self.today_usage(now, day) else {
+            return;
+        };
+        if check_limits {
+            self.check_limits(now, day, &usage);
+        }
+        if self.live {
+            self.publish_usage(day, usage);
+        }
+    }
+
+    /// Today's usage per app, to the second: saved totals plus what's not
+    /// saved yet. Hidden apps are left out.
+    fn today_usage(&mut self, now: i64, day: NaiveDate) -> Option<HashMap<i64, Usage>> {
         let (start, end) = self.clock.day_range(day);
         let mut unsaved = self
             .writer
@@ -453,6 +515,169 @@ impl<P: Platform> Worker<P> {
                 .writer
                 .unsaved(&self.sessions.open_records(now), start, end);
         }
+
+        if self.saved_usage.as_ref().is_none_or(|s| s.day != day) {
+            let conn = &self.conn;
+            let saved = queries::usage_by_app(conn, start, end).and_then(|usage| {
+                Ok(SavedUsage {
+                    day,
+                    usage,
+                    hidden: queries::hidden_app_ids(conn)?,
+                    categories: queries::app_categories(conn)?,
+                })
+            });
+            match saved {
+                Ok(saved) => self.saved_usage = Some(saved),
+                Err(e) => {
+                    log::warn!("could not read today's usage: {e}");
+                    return None;
+                }
+            }
+        }
+        let saved = self.saved_usage.as_ref()?;
+        let mut usage = saved.usage.clone();
+        for (exe, extra) in unsaved {
+            if let Some(app_id) = self.writer.app_id(&exe) {
+                let entry = usage.entry(app_id).or_default();
+                entry.active_sec += extra.active_sec;
+                entry.idle_sec += extra.idle_sec;
+                entry.launches += extra.launches;
+            }
+        }
+        usage.retain(|id, _| !saved.hidden.contains(id));
+        Some(usage)
+    }
+
+    /// Whether any limit applies on `day`, loading limits if needed.
+    fn limits_apply(&mut self, day: NaiveDate) -> bool {
+        if self.limits.as_ref().is_none_or(|s| s.day != day) {
+            let key = day.format("%Y-%m-%d").to_string();
+            let loaded = limit_db::list(&self.conn)
+                .and_then(|limits| Ok((limits, limit_db::day_log(&self.conn, &key)?)));
+            // On error carry on without limits; they're re-read when changed.
+            let (limits, log) = loaded.unwrap_or_else(|e| {
+                log::warn!("could not read limits: {e}");
+                Default::default()
+            });
+            self.limits = Some(LimitState {
+                day,
+                key,
+                limits,
+                log,
+            });
+        }
+        self.limits
+            .as_ref()
+            .is_some_and(|s| s.limits.iter().any(|l| l.applies_on(day)))
+    }
+
+    /// Sends alerts for limits that just reached 90% or 100%, and minimizes
+    /// the app in front if a strict limit on it is used up.
+    fn check_limits(&mut self, now: i64, day: NaiveDate, usage: &HashMap<i64, Usage>) {
+        let Some(mut state) = self.limits.take() else {
+            return;
+        };
+        let Some(saved) = &self.saved_usage else {
+            self.limits = Some(state);
+            return;
+        };
+        let categories = &saved.categories;
+        let mut due = Vec::new();
+        for crossing in limits::check(&state.limits, day, usage, categories, &mut state.log) {
+            let saved = limit_db::record_alerts(
+                &self.conn,
+                crossing.limit_id,
+                &state.key,
+                &crossing.reached,
+                now,
+            );
+            if let Err(e) = saved {
+                log::warn!("could not record a limit alert: {e}");
+            }
+            log::info!(
+                "limit {} reached {}%",
+                crossing.limit_id,
+                crossing.threshold
+            );
+            due.push(Due {
+                limit_id: crossing.limit_id,
+                threshold: crossing.threshold,
+                used_sec: crossing.used_sec,
+                limit_sec: crossing.limit_sec,
+                blocked: false,
+            });
+        }
+
+        // Pausing tracking (or locking the PC) also pauses strict mode.
+        let enforcing = self.paused_until.is_none() && !self.locked;
+        let block = self
+            .sessions
+            .foreground()
+            .filter(|_| enforcing)
+            .and_then(|exe| {
+                let app_id = self.writer.app_id(exe)?;
+                let block =
+                    limits::blocking(&state.limits, day, app_id, usage, categories, &state.log)?;
+                Some((
+                    exe.to_owned(),
+                    block.limit.id,
+                    block.used_sec,
+                    block.limit_sec,
+                ))
+            });
+        if let Some((exe, limit_id, used_sec, limit_sec)) = block {
+            let recent = self
+                .last_block
+                .get(&limit_id)
+                .is_some_and(|last| now - last < BLOCK_EVERY_SEC);
+            if !recent && self.platform.minimize_foreground(&exe) {
+                self.last_block.insert(limit_id, now);
+                log::info!("limit {limit_id}: minimized {}", exe_file_name(&exe));
+                due.retain(|d| d.limit_id != limit_id);
+                due.push(Due {
+                    limit_id,
+                    threshold: DONE,
+                    used_sec,
+                    limit_sec,
+                    blocked: true,
+                });
+            }
+        }
+
+        for due in due {
+            if let Some(alert) = self.alert(&state.limits, due) {
+                (self.on_limit)(alert);
+            }
+        }
+        self.limits = Some(state);
+    }
+
+    fn alert(&self, limits: &[Limit], due: Due) -> Option<LimitAlert> {
+        let limit = limits.iter().find(|l| l.id == due.limit_id)?;
+        let (name, app) = match &limit.scope {
+            Scope::App(id) => {
+                let app = queries::app_info(&self.conn, *id).ok().flatten();
+                (app.as_ref().map(|a| a.name.clone()), app)
+            }
+            Scope::Category(category) => (Some(category.clone()), None),
+            Scope::Total => (None, None),
+        };
+        Some(LimitAlert {
+            limit_id: limit.id,
+            scope: limit.scope.kind(),
+            target: limit.scope.target(),
+            name,
+            app,
+            threshold: due.threshold,
+            used_sec: due.used_sec,
+            limit_sec: due.limit_sec,
+            strict: limit.strict,
+            blocked: due.blocked,
+        })
+    }
+
+    /// Sends a [`UsageTick`] with the apps that changed since the last one.
+    fn publish_usage(&mut self, day: NaiveDate, usage: HashMap<i64, Usage>) {
         self.publish_status();
         let foreground = self
             .sessions
@@ -465,36 +690,6 @@ impl<P: Platform> Worker<P> {
                     name: self.display_name(exe),
                 })
             });
-
-        if self.saved_usage.as_ref().is_none_or(|s| s.day != day) {
-            let saved = queries::usage_by_app(&self.conn, start, end).and_then(|usage| {
-                Ok(SavedUsage {
-                    day,
-                    usage,
-                    hidden: queries::hidden_app_ids(&self.conn)?,
-                })
-            });
-            match saved {
-                Ok(saved) => self.saved_usage = Some(saved),
-                Err(e) => {
-                    log::warn!("could not read today's usage: {e}");
-                    return;
-                }
-            }
-        }
-        let Some(saved) = &self.saved_usage else {
-            return;
-        };
-        let mut usage = saved.usage.clone();
-        for (exe, extra) in unsaved {
-            if let Some(app_id) = self.writer.app_id(&exe) {
-                let entry = usage.entry(app_id).or_default();
-                entry.active_sec += extra.active_sec;
-                entry.idle_sec += extra.idle_sec;
-                entry.launches += extra.launches;
-            }
-        }
-        usage.retain(|id, _| !saved.hidden.contains(id));
 
         let previous = self
             .last_usage

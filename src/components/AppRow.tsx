@@ -14,13 +14,15 @@ interface Props {
   detail?: ReactNode;
   /** Bar length relative to the top row, 0–1; omit for no bar. */
   share?: number;
+  /** Replaces the share bar, e.g. with a limit bar. */
+  bar?: ReactNode;
   /** Second line under the name; defaults to the category chip. */
   subtitle?: ReactNode;
   onClick?: () => void;
 }
 
 /** One app in a list: icon, name, category, a usage bar and a number. */
-export function AppRow({ app, value, detail, share, subtitle, onClick }: Props) {
+export function AppRow({ app, value, detail, share, bar, subtitle, onClick }: Props) {
   return (
     <button type="button" className={styles.row} onClick={onClick} disabled={!onClick}>
       <AppIcon app={app} size={40} />
@@ -29,7 +31,8 @@ export function AppRow({ app, value, detail, share, subtitle, onClick }: Props) 
           <strong>{app.name}</strong>
           {subtitle ?? <CategoryChip category={app.category} />}
         </span>
-        {share !== undefined && (
+        {bar}
+        {bar === undefined && share !== undefined && (
           <span className={styles.track}>
             <motion.span
               className={styles.bar}

@@ -112,6 +112,13 @@ pub fn hidden_app_ids(conn: &Connection) -> rusqlite::Result<HashSet<i64>> {
     rows.collect()
 }
 
+/// App id → category (`Other` when none is set), for category limits.
+pub fn app_categories(conn: &Connection) -> rusqlite::Result<HashMap<i64, String>> {
+    let mut stmt = conn.prepare_cached("SELECT id, COALESCE(category, 'Other') FROM apps")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 pub fn app_infos_by_id(conn: &Connection) -> rusqlite::Result<HashMap<i64, AppInfo>> {
     Ok(list_apps(conn)?
         .into_iter()

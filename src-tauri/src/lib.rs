@@ -1,11 +1,13 @@
 //! ScreenGlance core. The binary in `main.rs` only calls [`run`]; everything else
 //! lives in this library crate so it can be unit-tested.
 
+mod alerts;
 mod commands;
 mod dashboard;
 mod db;
 mod identity;
 mod launches;
+mod limits;
 mod paths;
 mod platform;
 mod settings;
@@ -73,6 +75,11 @@ pub fn run() {
             commands::get_timeline,
             commands::list_apps,
             commands::update_app,
+            commands::list_limits,
+            commands::upsert_limit,
+            commands::delete_limit,
+            commands::snooze_limit,
+            commands::current_alert,
         ])
         .build(context())
         .expect("error while building ScreenGlance");
@@ -124,6 +131,10 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
                 let _ = emitter.emit("usage:tick", tick);
             }
         }),
+        on_limit: Box::new({
+            let app = app.clone();
+            move |alert| alerts::show(&app, alert)
+        }),
     };
     let tray_app = app.clone();
     let tracker = tracker::spawn(
@@ -147,6 +158,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     app.manage(EventListener(Mutex::new(Some(listener))));
     app.manage(commands::Db(Mutex::new(ui_db)));
     app.manage(commands::Clock(clock));
+    app.manage(alerts::Alerts::default());
     tray::create(app)?;
 
     if cfg!(debug_assertions) {
