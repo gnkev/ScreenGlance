@@ -8,6 +8,9 @@
 //! which is also called `windows`.
 
 pub mod events;
+pub mod registry;
+pub mod shell;
+pub mod version_info;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;

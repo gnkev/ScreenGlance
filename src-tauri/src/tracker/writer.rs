@@ -19,6 +19,8 @@ pub struct Writer {
     open_rows: HashMap<u64, i64>,
     finished: Vec<Record>,
     launches: Vec<Launch>,
+    /// Apps created by flushes since the last `take_created_apps`.
+    created: Vec<i64>,
 }
 
 impl Writer {
@@ -32,6 +34,7 @@ impl Writer {
             open_rows: HashMap::new(),
             finished: Vec::new(),
             launches: Vec::new(),
+            created: Vec::new(),
         }
     }
 
@@ -45,6 +48,11 @@ impl Writer {
 
     pub fn queue_launches(&mut self, launches: Vec<Launch>) {
         self.launches.extend(launches);
+    }
+
+    /// Ids of apps first seen since the last call, for the identity thread.
+    pub fn take_created_apps(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.created)
     }
 
     /// After the tracker restarts, record ids start over; forget the old mapping.
@@ -81,6 +89,7 @@ impl Writer {
         tx.commit()?;
 
         self.open_rows = open_rows;
+        self.created.extend(new_apps.values());
         self.app_ids.extend(new_apps);
         self.finished.clear();
         self.launches.clear();
@@ -204,6 +213,8 @@ mod tests {
         ]);
         writer.flush(&mut conn, &[], 10).unwrap();
         assert!(writer.knows_app(&exe));
+        assert_eq!(writer.take_created_apps().len(), 1);
+        assert!(writer.take_created_apps().is_empty());
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM apps", [], |r| r.get(0))
             .unwrap();

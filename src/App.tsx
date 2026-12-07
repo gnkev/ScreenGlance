@@ -8,10 +8,12 @@ import type { DebugTodayTotals } from "./types/api";
 
 const REFRESH_MS = 5000;
 
-/** Phase 1 dashboard: tracker status, the usage timeline and today's per-app totals. */
+/** Dev dashboard until Phase 3: tracker status, the usage timeline and today's per-app totals. */
 export default function App() {
   const [totals, setTotals] = useState<DebugTodayTotals | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Bumped after an edit to reload right away instead of at the next refresh.
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -33,7 +35,7 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [reloadKey]);
 
   return (
     <main className={styles.shell}>
@@ -43,7 +45,7 @@ export default function App() {
       </header>
       {error && <p className={styles.error}>Couldn’t reach the tracker: {error}</p>}
       <Timeline today={totals?.day ?? null} />
-      <TodayApps totals={totals} />
+      <TodayApps totals={totals} onChanged={() => setReloadKey((k) => k + 1)} />
     </main>
   );
 }

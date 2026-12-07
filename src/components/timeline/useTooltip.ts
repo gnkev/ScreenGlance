@@ -1,10 +1,17 @@
 import { type MouseEvent, useCallback, useRef, useState } from "react";
+import type { AppIconSource } from "../../types/api";
+
+export interface TooltipLine {
+  text: string;
+  /** Shows the app's icon before the text. */
+  app?: AppIconSource;
+}
 
 export interface TooltipContent {
   kind: "active" | "idle";
   title: string;
   subtitle: string;
-  lines: string[];
+  lines: TooltipLine[];
 }
 
 export interface TooltipState {

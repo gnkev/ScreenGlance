@@ -3,29 +3,13 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::identity::names;
 use crate::platform::exe_file_name;
 use crate::timeline::Span;
 use crate::tracker::session::RecordKind;
-
-/// Name shown until Phase 2 reads the real one from the exe:
-/// `C:\...\Code.exe` → `Code`, `msedge.exe` → `Msedge`.
-pub fn fallback_display_name(exe_path: &str) -> String {
-    let file = exe_file_name(exe_path);
-    let stem = file
-        .len()
-        .checked_sub(4)
-        .and_then(|i| Some((file.get(..i)?, file.get(i..)?)))
-        .filter(|(stem, ext)| ext.eq_ignore_ascii_case(".exe") && !stem.is_empty())
-        .map_or(file, |(stem, _)| stem);
-    let mut chars = stem.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => exe_path.to_owned(),
-    }
-}
 
 pub fn load_app_ids(conn: &Connection) -> rusqlite::Result<HashMap<String, i64>> {
     let mut stmt = conn.prepare("SELECT exe_path, id FROM apps")?;
@@ -33,11 +17,13 @@ pub fn load_app_ids(conn: &Connection) -> rusqlite::Result<HashMap<String, i64>>
     rows.collect()
 }
 
+/// Creates the app with a name from its file; the identity thread replaces
+/// that with the real name shortly after.
 pub fn get_or_create_app(conn: &Connection, exe_path: &str, now: i64) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO apps (exe_path, display_name, created_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (exe_path) DO NOTHING",
-        params![exe_path, fallback_display_name(exe_path), now],
+        params![exe_path, names::from_exe(exe_path), now],
     )?;
     conn.query_row(
         "SELECT id FROM apps WHERE exe_path = ?1",
@@ -46,10 +32,171 @@ pub fn get_or_create_app(conn: &Connection, exe_path: &str, now: i64) -> rusqlit
     )
 }
 
-pub fn app_names(conn: &Connection) -> rusqlite::Result<HashMap<i64, String>> {
-    let mut stmt = conn.prepare("SELECT id, COALESCE(custom_name, display_name) FROM apps")?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+/// The name shown for an exe: the user's rename, else the resolved name.
+pub fn app_name_for_exe(conn: &Connection, exe_path: &str) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached("SELECT COALESCE(custom_name, display_name) FROM apps WHERE exe_path = ?1")?
+        .query_row([exe_path], |row| row.get(0))
+        .optional()
+}
+
+/// How the UI shows an app wherever it appears: name, icon and category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub app_id: i64,
+    pub exe_path: String,
+    /// Exe file name, e.g. `Code.exe`; picks the monogram colour.
+    pub exe_name: String,
+    /// What to show: `custom_name` if set, else `display_name`.
+    pub name: String,
+    pub display_name: String,
+    pub custom_name: Option<String>,
+    /// One of `identity::categories::ALL`; "Other" until known.
+    pub category: String,
+    /// Changes whenever the cached icon does; `None` = no icon, show a monogram.
+    pub icon_version: Option<i64>,
+    pub hidden: bool,
+}
+
+/// Columns read by [`app_info`], for a query over `apps a`.
+const APP_INFO_COLUMNS: &str = "a.id, a.exe_path, COALESCE(a.custom_name, a.display_name),
+     a.display_name, a.custom_name, COALESCE(a.category, 'Other'),
+     CASE WHEN a.icon_path IS NOT NULL THEN COALESCE(a.identity_at, 0) END, a.hidden";
+
+fn app_info(row: &Row<'_>) -> rusqlite::Result<AppInfo> {
+    let exe_path: String = row.get(1)?;
+    Ok(AppInfo {
+        app_id: row.get(0)?,
+        exe_name: exe_file_name(&exe_path).to_owned(),
+        exe_path,
+        name: row.get(2)?,
+        display_name: row.get(3)?,
+        custom_name: row.get(4)?,
+        category: row.get(5)?,
+        icon_version: row.get(6)?,
+        hidden: row.get(7)?,
+    })
+}
+
+/// Every app ever seen, by name.
+pub fn list_apps(conn: &Connection) -> rusqlite::Result<Vec<AppInfo>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {APP_INFO_COLUMNS} FROM apps a ORDER BY COALESCE(a.custom_name, a.display_name) COLLATE NOCASE"
+    ))?;
+    let rows = stmt.query_map([], app_info)?;
     rows.collect()
+}
+
+pub fn app_infos_by_id(conn: &Connection) -> rusqlite::Result<HashMap<i64, AppInfo>> {
+    Ok(list_apps(conn)?
+        .into_iter()
+        .map(|app| (app.app_id, app))
+        .collect())
+}
+
+/// A user edit. `None` leaves a field as it is; for the name and category,
+/// `Some(None)` clears the user's choice.
+#[derive(Debug, Default)]
+pub struct AppEdit {
+    pub custom_name: Option<Option<String>>,
+    pub category: Option<Option<String>>,
+    pub hidden: Option<bool>,
+}
+
+/// Applies an edit; returns `false` if there is no such app.
+pub fn update_app(conn: &mut Connection, app_id: i64, edit: &AppEdit) -> rusqlite::Result<bool> {
+    let tx = conn.transaction()?;
+    let exists = tx
+        .query_row("SELECT 1 FROM apps WHERE id = ?1", [app_id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if !exists {
+        return Ok(false);
+    }
+    if let Some(name) = &edit.custom_name {
+        tx.execute(
+            "UPDATE apps SET custom_name = ?2 WHERE id = ?1",
+            params![app_id, name],
+        )?;
+    }
+    if let Some(category) = &edit.category {
+        tx.execute(
+            "UPDATE apps SET category = ?2 WHERE id = ?1",
+            params![app_id, category],
+        )?;
+    }
+    if let Some(hidden) = edit.hidden {
+        tx.execute(
+            "UPDATE apps SET hidden = ?2 WHERE id = ?1",
+            params![app_id, hidden],
+        )?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+/// What the identity thread knows about an app before resolving it.
+#[derive(Debug)]
+pub struct AppIdentity {
+    pub id: i64,
+    pub exe_path: String,
+    pub icon_path: Option<String>,
+    pub category: Option<String>,
+    /// Whether it has been resolved at least once.
+    pub resolved: bool,
+}
+
+/// One app (`Some(id)`) or all of them (`None`).
+pub fn app_identities(conn: &Connection, id: Option<i64>) -> rusqlite::Result<Vec<AppIdentity>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, exe_path, icon_path, category, identity_at IS NOT NULL
+         FROM apps WHERE ?1 IS NULL OR id = ?1",
+    )?;
+    let rows = stmt.query_map([id], |row| {
+        Ok(AppIdentity {
+            id: row.get(0)?,
+            exe_path: row.get(1)?,
+            icon_path: row.get(2)?,
+            category: row.get(3)?,
+            resolved: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub struct IdentityUpdate<'a> {
+    pub display_name: &'a str,
+    pub name_source: &'a str,
+    pub icon_path: Option<&'a str>,
+    /// Whether the icon file was (re)written or removed; bumps the version
+    /// the UI uses to refetch it.
+    pub icon_changed: bool,
+    /// Only used if the app has no category yet (never overrides the user's).
+    pub category: Option<&'a str>,
+}
+
+pub fn save_identity(
+    conn: &Connection,
+    app_id: i64,
+    update: &IdentityUpdate<'_>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE apps SET display_name = ?2, name_source = ?3, icon_path = ?4,
+             category = COALESCE(category, ?5),
+             identity_at = CASE WHEN ?6 OR identity_at IS NULL THEN ?7 ELSE identity_at END
+         WHERE id = ?1",
+        params![
+            app_id,
+            update.display_name,
+            update.name_source,
+            update.icon_path,
+            update.category,
+            update.icon_changed,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 pub fn insert_record(
@@ -142,9 +289,9 @@ pub fn spans_in_range(
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppTotal {
-    pub app_id: i64,
-    pub exe_path: String,
-    pub name: String,
+    /// `flatten` merges the app's fields into this object in the JSON.
+    #[serde(flatten)]
+    pub app: AppInfo,
     pub active_sec: i64,
     pub idle_sec: i64,
     pub launches: i64,
@@ -152,28 +299,27 @@ pub struct AppTotal {
 
 /// Per-app active time, idle time and launches in `[start, end)`.
 pub fn app_totals(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<Vec<AppTotal>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, exe_path, name, active_sec, idle_sec, launches FROM (
-             SELECT a.id, a.exe_path, COALESCE(a.custom_name, a.display_name) AS name,
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT * FROM (
+             SELECT {APP_INFO_COLUMNS},
                  COALESCE((SELECT SUM(s.end_ts - s.start_ts) FROM sessions s
                            WHERE s.app_id = a.id AND s.start_ts >= ?1 AND s.start_ts < ?2), 0) AS active_sec,
                  COALESCE((SELECT SUM(i.end_ts - i.start_ts) FROM idle_periods i
                            WHERE i.app_id = a.id AND i.start_ts >= ?1 AND i.start_ts < ?2), 0) AS idle_sec,
                  (SELECT COUNT(*) FROM launches l
-                  WHERE l.app_id = a.id AND l.ts >= ?1 AND l.ts < ?2) AS launches
+                  WHERE l.app_id = a.id AND l.ts >= ?1 AND l.ts < ?2) AS launches,
+                 COALESCE(a.custom_name, a.display_name) AS sort_name
              FROM apps a WHERE a.hidden = 0
          )
          WHERE active_sec > 0 OR idle_sec > 0 OR launches > 0
-         ORDER BY active_sec DESC, launches DESC, name",
-    )?;
+         ORDER BY active_sec DESC, launches DESC, sort_name"
+    ))?;
     let rows = stmt.query_map(params![start, end], |row| {
         Ok(AppTotal {
-            app_id: row.get(0)?,
-            exe_path: row.get(1)?,
-            name: row.get(2)?,
-            active_sec: row.get(3)?,
-            idle_sec: row.get(4)?,
-            launches: row.get(5)?,
+            app: app_info(row)?,
+            active_sec: row.get(8)?,
+            idle_sec: row.get(9)?,
+            launches: row.get(10)?,
         })
     })?;
     rows.collect()
@@ -185,25 +331,72 @@ mod tests {
     use crate::db::open_in_memory;
 
     #[test]
-    fn fallback_names_come_from_the_exe_file() {
-        assert_eq!(
-            fallback_display_name(r"C:\Program Files\Microsoft VS Code\Code.exe"),
-            "Code"
-        );
-        assert_eq!(
-            fallback_display_name(r"C:\Program Files\Edge\msedge.EXE"),
-            "Msedge"
-        );
-        assert_eq!(fallback_display_name(r"C:\tools\weird"), "Weird");
-    }
-
-    #[test]
     fn creating_an_app_twice_returns_the_same_id() {
         let conn = open_in_memory().unwrap();
         let a = get_or_create_app(&conn, r"C:\a\Code.exe", 1).unwrap();
         let b = get_or_create_app(&conn, r"C:\a\Code.exe", 2).unwrap();
         assert_eq!(a, b);
-        assert_eq!(app_names(&conn).unwrap()[&a], "Code");
+        assert_eq!(app_infos_by_id(&conn).unwrap()[&a].name, "Code");
+    }
+
+    #[test]
+    fn identity_fills_in_names_but_never_overrides_the_user() {
+        let mut conn = open_in_memory().unwrap();
+        let id = get_or_create_app(&conn, r"C:\a\Code.exe", 0).unwrap();
+        let fresh = &app_identities(&conn, Some(id)).unwrap()[0];
+        assert!(!fresh.resolved);
+        let info = &list_apps(&conn).unwrap()[0];
+        assert_eq!((info.category.as_str(), info.icon_version), ("Other", None));
+
+        let edit = AppEdit {
+            category: Some(Some("Productivity".into())),
+            ..AppEdit::default()
+        };
+        assert!(update_app(&mut conn, id, &edit).unwrap());
+        let update = IdentityUpdate {
+            display_name: "Visual Studio Code",
+            name_source: "version",
+            icon_path: Some(r"C:\icons\1.png"),
+            icon_changed: true,
+            category: Some("Coding"),
+        };
+        save_identity(&conn, id, &update, 50).unwrap();
+        let info = &list_apps(&conn).unwrap()[0];
+        assert_eq!(info.name, "Visual Studio Code");
+        assert_eq!(info.category, "Productivity"); // the user's pick stays
+        assert_eq!(info.icon_version, Some(50));
+        assert_eq!(info.exe_name, "Code.exe");
+
+        let rename = AppEdit {
+            custom_name: Some(Some("VS Code".into())),
+            ..AppEdit::default()
+        };
+        update_app(&mut conn, id, &rename).unwrap();
+        let same_icon = IdentityUpdate {
+            icon_changed: false,
+            ..update
+        };
+        save_identity(&conn, id, &same_icon, 60).unwrap();
+        assert_eq!(list_apps(&conn).unwrap()[0].icon_version, Some(50));
+        assert_eq!(
+            app_name_for_exe(&conn, r"C:\a\Code.exe")
+                .unwrap()
+                .as_deref(),
+            Some("VS Code")
+        );
+        let info = &list_apps(&conn).unwrap()[0];
+        assert_eq!(
+            (info.name.as_str(), info.display_name.as_str()),
+            ("VS Code", "Visual Studio Code")
+        );
+
+        let reset = AppEdit {
+            custom_name: Some(None),
+            ..AppEdit::default()
+        };
+        update_app(&mut conn, id, &reset).unwrap();
+        assert_eq!(list_apps(&conn).unwrap()[0].name, "Visual Studio Code");
+        assert!(!update_app(&mut conn, 999, &reset).unwrap());
     }
 
     #[test]
@@ -222,7 +415,7 @@ mod tests {
         assert_eq!(totals.len(), 2);
         assert_eq!(
             (
-                totals[0].name.as_str(),
+                totals[0].app.name.as_str(),
                 totals[0].active_sec,
                 totals[0].idle_sec,
                 totals[0].launches
@@ -231,7 +424,7 @@ mod tests {
         );
         assert_eq!(
             (
-                totals[1].name.as_str(),
+                totals[1].app.name.as_str(),
                 totals[1].active_sec,
                 totals[1].launches
             ),

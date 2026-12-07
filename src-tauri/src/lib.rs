@@ -4,6 +4,7 @@
 mod commands;
 mod dashboard;
 mod db;
+mod identity;
 mod launches;
 mod paths;
 mod platform;
@@ -16,9 +17,11 @@ use std::error::Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
+use identity::IdentityHandle;
 use platform::SystemEvent;
 use platform::windows::WinPlatform;
 use platform::windows::events::{self, EventThread};
@@ -60,9 +63,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| dashboard::open(app)))
         .plugin(log_plugin())
         .setup(|app| setup(app.handle()))
+        .register_uri_scheme_protocol(ICON_SCHEME, |_ctx, request| serve_icon(&request))
         .invoke_handler(tauri::generate_handler![
             commands::debug_today_totals,
             commands::get_timeline,
+            commands::list_apps,
+            commands::update_app,
         ])
         .build(context())
         .expect("error while building ScreenGlance");
@@ -88,6 +94,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
 
     let ui_db = db::open(&db_path)?;
     let tracker_db = db::open(&db_path)?;
+    let identity = identity::spawn(db::open(&db_path)?, paths::icons_dir()?)?;
     let settings = settings::Settings::load(&ui_db);
     let clock = DayClock::new(SystemZone, settings.day_reset);
     let own_exe = std::env::current_exe()
@@ -98,6 +105,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         idle_threshold_sec: settings.idle_timeout_sec,
         clock,
         ignore: IgnoreRules::new(&settings.ignore_exes, own_exe.as_deref()),
+        on_new_apps: identity.notifier(),
     };
     let tray_app = app.clone();
     let tracker = tracker::spawn(
@@ -117,6 +125,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     }))?;
 
     app.manage(tracker);
+    app.manage(identity);
     app.manage(EventListener(Mutex::new(Some(listener))));
     app.manage(commands::Db(Mutex::new(ui_db)));
     app.manage(commands::Clock(clock));
@@ -139,7 +148,41 @@ fn shutdown(app: &AppHandle) {
     if let Some(tracker) = app.try_state::<TrackerHandle>() {
         tracker.shutdown();
     }
+    if let Some(identity) = app.try_state::<IdentityHandle>() {
+        identity.shutdown();
+    }
     log::info!("ScreenGlance stopped");
+}
+
+/// The dashboard loads app icons from `appicon://localhost/<app id>`
+/// (`http://appicon.localhost/<app id>` on Windows), served from the icon
+/// cache. Only numeric ids are accepted, so nothing else on disk is reachable.
+const ICON_SCHEME: &str = "appicon";
+
+fn serve_icon(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let icon = request
+        .uri()
+        .path()
+        .trim_start_matches('/')
+        .parse::<u64>()
+        .ok()
+        .and_then(|id| Some(paths::icons_dir().ok()?.join(format!("{id}.png"))))
+        .and_then(|path| std::fs::read(path).ok());
+    let response = match icon {
+        // The UI adds `?v=<icon version>` to the URL, so a cached copy is
+        // never stale and can be kept for good.
+        Some(png) => Response::builder()
+            .header(header::CONTENT_TYPE, "image/png")
+            .header(header::CACHE_CONTROL, "max-age=31536000, immutable")
+            .body(png),
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Vec::new()),
+    };
+    response.unwrap_or_else(|e| {
+        log::error!("icon response: {e}");
+        Response::new(Vec::new())
+    })
 }
 
 fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {

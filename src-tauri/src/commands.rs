@@ -13,7 +13,8 @@ use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
 
-use crate::db::queries::{self, AppTotal};
+use crate::db::queries::{self, AppEdit, AppInfo, AppTotal};
+use crate::identity::categories;
 use crate::timeline::{self, DayWindow, TimelineDay};
 use crate::tracker::day::{DayClock, SystemZone};
 use crate::tracker::session::RecordKind;
@@ -27,6 +28,7 @@ pub struct Clock(pub DayClock<SystemZone>);
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 const MAX_RANGE_DAYS: i64 = 400;
 const DAY_FORMAT: &str = "%Y-%m-%d";
+const MAX_NAME_CHARS: usize = 80;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,8 +96,8 @@ pub fn get_timeline(
         .map_err(db_error)?;
     let idle = queries::spans_in_range(&conn, RecordKind::Idle, query_start, query_end)
         .map_err(db_error)?;
-    let names = if with_blocks {
-        queries::app_names(&conn).map_err(db_error)?
+    let apps = if with_blocks {
+        queries::app_infos_by_id(&conn).map_err(db_error)?
     } else {
         HashMap::new()
     };
@@ -105,9 +107,47 @@ pub fn get_timeline(
         &days,
         &active,
         &idle,
-        &names,
+        &apps,
         with_blocks,
     ))
+}
+
+/// Every app ever seen, with its name, category and icon.
+#[tauri::command(async)]
+pub fn list_apps(db: State<'_, Db>) -> Result<Vec<AppInfo>, String> {
+    queries::list_apps(&lock(&db.0)).map_err(db_error)
+}
+
+/// Renames, recategorizes or hides an app. Omitted fields stay as they are;
+/// an empty `custom_name` or `category` goes back to the automatic one.
+#[tauri::command(async)]
+pub fn update_app(
+    app_id: i64,
+    custom_name: Option<String>,
+    category: Option<String>,
+    hidden: Option<bool>,
+    db: State<'_, Db>,
+) -> Result<(), String> {
+    let custom_name = custom_name.map(|name| {
+        let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+        (!name.is_empty()).then_some(name)
+    });
+    let category = category.map(|c| (!c.is_empty()).then_some(c));
+    if let Some(Some(c)) = &category
+        && !categories::is_valid(c)
+    {
+        return Err(format!("unknown category '{c}'"));
+    }
+    let edit = AppEdit {
+        custom_name,
+        category,
+        hidden,
+    };
+    match queries::update_app(&mut lock(&db.0), app_id, &edit) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("no app with id {app_id}")),
+        Err(e) => Err(db_error(e)),
+    }
 }
 
 fn parse_day(value: &str) -> Result<NaiveDate, String> {
