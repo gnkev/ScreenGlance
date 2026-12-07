@@ -1,0 +1,41 @@
+[package]
+name = "screenglance"
+version = "0.1.0"
+description = "Privacy-first, local-only screen time tracker for Windows"
+authors = ["ScreenGlance contributors"]
+edition = "2024"
+publish = false
+
+[lib]
+# The `_lib` suffix keeps the library name distinct from the binary name, which
+# otherwise collides on Windows (https://github.com/rust-lang/cargo/issues/8519).
+name = "screenglance_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-log = "2"
+tauri-plugin-single-instance = "2"
+log = "0.4.35"
+chrono = "0.4.45"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_RemoteDesktop", "Win32_System_Power", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader"] }
+
+[lints.clippy]
+# Spec §14: no unwrap() in tracker paths. CI runs clippy with -D warnings, so this
+# is effectively an error. Tests are exempt (see clippy.toml).
+unwrap_used = "warn"
+
+# https://tauri.app/concept/size/#cargo-configuration
+# No `panic = "abort"`: the tracker thread catches a panic and restarts
+# itself instead of taking the whole app down (see tracker::supervise).
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

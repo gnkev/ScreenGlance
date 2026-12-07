@@ -1,0 +1,7 @@
+# Normalize line endings to LF so Prettier and rustfmt agree on every machine.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary
+*.woff2 binary

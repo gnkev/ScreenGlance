@@ -1,0 +1,5 @@
+# Keeps your machine and CI on the same Rust channel with the same components.
+[toolchain]
+channel = "stable"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

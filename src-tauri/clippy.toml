@@ -1,0 +1,3 @@
+# `clippy::unwrap_used` is enabled in Cargo.toml so a stray `.unwrap()` can't crash
+# the tracker. Tests may still unwrap freely.
+allow-unwrap-in-tests = true

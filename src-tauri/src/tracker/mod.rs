@@ -1,0 +1,358 @@
+//! The tracker thread. It owns the session state machine, the launch detector
+//! and a database connection, and runs a 1-second tick. Everything else talks
+//! to it by sending [`TrackerMsg`]s over a channel (a thread-safe queue), so
+//! the tracking state itself needs no locks.
+
+pub mod day;
+pub mod ignore;
+pub mod session;
+pub mod writer;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use serde::Serialize;
+
+use crate::db::queries::fallback_display_name;
+use crate::launches::LaunchDetector;
+use crate::platform::{Platform, SystemEvent, exe_file_name};
+use crate::{lock, unix_now};
+use day::{DayBoundaries, DayClock, SystemZone};
+use ignore::IgnoreRules;
+use session::{Block, Observation, SessionTracker};
+use writer::Writer;
+
+const TICK: Duration = Duration::from_secs(1);
+const LAUNCH_POLL_EVERY_TICKS: u64 = 3;
+const FLUSH_EVERY_TICKS: u64 = 30;
+const MAX_GAP_SEC: i64 = 60;
+const LAUNCH_WINDOW_GRACE_SEC: i64 = 30;
+
+pub struct TrackerConfig {
+    pub idle_threshold_sec: i64,
+    pub clock: DayClock<SystemZone>,
+    pub ignore: IgnoreRules,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PauseRequest {
+    ForSeconds(i64),
+    UntilTomorrow,
+    Resume,
+}
+
+pub enum TrackerMsg {
+    System(SystemEvent),
+    Pause(PauseRequest),
+    /// Save everything now, then reply on the given channel.
+    Flush(Sender<()>),
+    Shutdown,
+}
+
+/// What the tray and dashboard show about the tracker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerStatus {
+    /// Display name of the app being tracked right now.
+    pub foreground: Option<String>,
+    pub idle: bool,
+    pub locked: bool,
+    pub paused_until: Option<i64>,
+}
+
+pub type StatusListener = Box<dyn Fn(&TrackerStatus) + Send>;
+
+/// Cheap handle to the tracker thread, kept in Tauri's managed state.
+pub struct TrackerHandle {
+    tx: Sender<TrackerMsg>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    status: Arc<Mutex<TrackerStatus>>,
+}
+
+impl TrackerHandle {
+    pub fn sender(&self) -> Sender<TrackerMsg> {
+        self.tx.clone()
+    }
+
+    pub fn pause(&self, request: PauseRequest) {
+        let _ = self.tx.send(TrackerMsg::Pause(request));
+    }
+
+    /// Asks the tracker to save, and waits up to `timeout` for it to finish.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        flush_via(&self.tx, timeout)
+    }
+
+    pub fn status(&self) -> TrackerStatus {
+        lock(&self.status).clone()
+    }
+
+    /// Saves everything and stops the thread. Safe to call more than once.
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(TrackerMsg::Shutdown);
+        if let Some(thread) = lock(&self.thread).take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn flush_via(tx: &Sender<TrackerMsg>, timeout: Duration) -> bool {
+    let (done_tx, done_rx) = mpsc::channel();
+    tx.send(TrackerMsg::Flush(done_tx)).is_ok() && done_rx.recv_timeout(timeout).is_ok()
+}
+
+/// Starts the tracker thread.
+///
+/// `P: Platform + Send + 'static` means "any type implementing the Platform
+/// trait that can move to another thread and borrows nothing short-lived".
+pub fn spawn<P: Platform + Send + 'static>(
+    platform: P,
+    conn: Connection,
+    config: TrackerConfig,
+    on_status: StatusListener,
+) -> std::io::Result<TrackerHandle> {
+    let (tx, rx) = mpsc::channel();
+    let status = Arc::new(Mutex::new(TrackerStatus::default()));
+    let shared = Arc::clone(&status);
+    let thread = thread::Builder::new()
+        .name("tracker".into())
+        .spawn(move || supervise(Worker::new(platform, conn, config, shared, on_status), &rx))?;
+    Ok(TrackerHandle {
+        tx,
+        thread: Mutex::new(Some(thread)),
+        status,
+    })
+}
+
+/// Runs the worker; if a bug makes it panic, logs it, resets the tracking
+/// state and keeps going, so one bad moment can't silently stop tracking.
+fn supervise<P: Platform>(mut worker: Worker<P>, rx: &Receiver<TrackerMsg>) {
+    loop {
+        match catch_unwind(AssertUnwindSafe(|| worker.run(rx))) {
+            Ok(()) => return,
+            Err(_) => {
+                log::error!("tracker crashed; restarting in 5 s");
+                thread::sleep(Duration::from_secs(5));
+                worker.reset();
+            }
+        }
+    }
+}
+
+struct Worker<P> {
+    platform: P,
+    conn: Connection,
+    clock: DayClock<SystemZone>,
+    idle_threshold: i64,
+    ignore: IgnoreRules,
+    sessions: SessionTracker<DayClock<SystemZone>>,
+    launches: LaunchDetector,
+    writer: Writer,
+    ticks: u64,
+    paused_until: Option<i64>,
+    locked: bool,
+    status: Arc<Mutex<TrackerStatus>>,
+    last_status: Option<TrackerStatus>,
+    on_status: StatusListener,
+}
+
+impl<P: Platform> Worker<P> {
+    fn new(
+        platform: P,
+        conn: Connection,
+        config: TrackerConfig,
+        status: Arc<Mutex<TrackerStatus>>,
+        on_status: StatusListener,
+    ) -> Self {
+        let writer = Writer::new(&conn);
+        Self {
+            platform,
+            sessions: SessionTracker::new(config.clock, config.idle_threshold_sec, MAX_GAP_SEC),
+            launches: LaunchDetector::new(LAUNCH_WINDOW_GRACE_SEC),
+            conn,
+            clock: config.clock,
+            idle_threshold: config.idle_threshold_sec,
+            ignore: config.ignore,
+            writer,
+            ticks: 0,
+            paused_until: None,
+            locked: false,
+            status,
+            last_status: None,
+            on_status,
+        }
+    }
+
+    fn reset(&mut self) {
+        let mut sessions = SessionTracker::new(self.clock, self.idle_threshold, MAX_GAP_SEC);
+        let now = unix_now();
+        if self.paused_until.is_some() {
+            sessions.set_blocked(now, Block::Paused, true);
+        }
+        if self.locked {
+            sessions.set_blocked(now, Block::Locked, true);
+        }
+        self.sessions = sessions;
+        self.launches = LaunchDetector::new(LAUNCH_WINDOW_GRACE_SEC);
+        self.writer.forget_open_rows();
+    }
+
+    fn run(&mut self, rx: &Receiver<TrackerMsg>) {
+        log::info!("tracker started");
+        let mut next_tick = Instant::now();
+        loop {
+            let wait = next_tick.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(TrackerMsg::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                    self.shutdown();
+                    return;
+                }
+                Ok(msg) => self.handle(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // Checked after every message too, so a burst of events can't starve the tick.
+            let now = Instant::now();
+            if now >= next_tick {
+                self.tick();
+                next_tick += TICK;
+                if next_tick <= now {
+                    next_tick = now + TICK;
+                }
+            }
+            self.publish_status();
+        }
+    }
+
+    fn handle(&mut self, msg: TrackerMsg) {
+        let now = unix_now();
+        match msg {
+            TrackerMsg::System(event) => {
+                log::debug!("system event: {event:?}");
+                match event {
+                    SystemEvent::ForegroundChanged => {
+                        let app = self.observe_foreground();
+                        self.sessions.foreground_changed(now, app.as_deref());
+                    }
+                    SystemEvent::Locked => {
+                        self.locked = true;
+                        self.sessions.set_blocked(now, Block::Locked, true);
+                    }
+                    SystemEvent::Unlocked => {
+                        self.locked = false;
+                        self.sessions.set_blocked(now, Block::Locked, false);
+                    }
+                    SystemEvent::Suspending => {
+                        self.sessions.set_blocked(now, Block::Suspended, true);
+                        self.flush(now);
+                    }
+                    SystemEvent::Resumed => self.sessions.set_blocked(now, Block::Suspended, false),
+                    SystemEvent::EndingSession => {
+                        self.sessions.end_all(now);
+                        self.flush(now);
+                    }
+                }
+            }
+            TrackerMsg::Pause(request) => {
+                self.paused_until = match request {
+                    PauseRequest::ForSeconds(secs) => Some(now + secs),
+                    PauseRequest::UntilTomorrow => Some(self.clock.next_boundary(now)),
+                    PauseRequest::Resume => None,
+                };
+                log::info!("pause: {request:?}");
+                self.sessions
+                    .set_blocked(now, Block::Paused, self.paused_until.is_some());
+            }
+            TrackerMsg::Flush(done) => {
+                self.flush(now);
+                let _ = done.send(());
+            }
+            TrackerMsg::Shutdown => {}
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = unix_now();
+        self.ticks += 1;
+
+        if self.paused_until.is_some_and(|until| now >= until) {
+            self.paused_until = None;
+            self.sessions.set_blocked(now, Block::Paused, false);
+            log::info!("pause ended");
+        }
+
+        let app = self.observe_foreground();
+        let fullscreen = app.is_some() && self.platform.foreground_is_fullscreen();
+        let obs = Observation {
+            app: app.as_deref(),
+            last_input: self.platform.last_input_ts(now),
+            fullscreen,
+        };
+        self.sessions.tick(now, obs);
+
+        if self.ticks.is_multiple_of(LAUNCH_POLL_EVERY_TICKS) {
+            self.poll_launches(now);
+        }
+        if self.ticks.is_multiple_of(FLUSH_EVERY_TICKS) {
+            self.flush(now);
+        }
+    }
+
+    /// The foreground exe, or `None` if nothing countable is in front.
+    fn observe_foreground(&mut self) -> Option<String> {
+        let window = self.platform.foreground()?;
+        if self.ignore.ignores_window(&window.exe, &window.class) {
+            return None;
+        }
+        Some(window.exe)
+    }
+
+    fn poll_launches(&mut self, now: i64) {
+        let procs = self.platform.processes();
+        let windowed = self.platform.windowed_exes();
+        let writer = &self.writer;
+        let found: Vec<_> = self
+            .launches
+            .poll(now, &procs, &windowed, |exe| writer.knows_app(exe))
+            .into_iter()
+            .filter(|launch| !self.ignore.ignores_exe(&launch.exe))
+            .collect();
+        for launch in &found {
+            log::debug!("launch: {}", exe_file_name(&launch.exe));
+        }
+        self.writer.queue_launches(found);
+    }
+
+    fn flush(&mut self, now: i64) {
+        self.writer.queue_records(self.sessions.take_finished());
+        let open = self.sessions.open_records(now);
+        if let Err(e) = self.writer.flush(&mut self.conn, &open, now) {
+            log::error!("could not save usage data (will retry): {e}");
+        }
+    }
+
+    fn shutdown(&mut self) {
+        let now = unix_now();
+        self.sessions.end_all(now);
+        self.flush(now);
+        log::info!("tracker stopped; data saved");
+    }
+
+    fn publish_status(&mut self) {
+        let status = TrackerStatus {
+            foreground: self.sessions.foreground().map(fallback_display_name),
+            idle: self.sessions.is_idle(),
+            locked: self.locked,
+            paused_until: self.paused_until,
+        };
+        if self.last_status.as_ref() == Some(&status) {
+            return;
+        }
+        *lock(&self.status) = status.clone();
+        (self.on_status)(&status);
+        self.last_status = Some(status);
+    }
+}
