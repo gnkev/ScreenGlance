@@ -55,12 +55,95 @@ export interface AppTotal extends AppInfo {
   launches: number;
 }
 
-/** Rust: `commands::DebugTodayTotals` (command `debug_today_totals`) */
-export interface DebugTodayTotals {
+/** Rust: `db::queries::Usage` */
+export interface Usage {
+  activeSec: number;
+  idleSec: number;
+  launches: number;
+}
+
+/** Rust: `commands::TodaySummary` (command `get_today_summary`) */
+export interface TodaySummary {
+  day: string;
+  startTs: number;
+  endTs: number;
+  totalActiveSec: number;
+  totalIdleSec: number;
+  totalLaunches: number;
+  /** Apps used today, most used first; hidden apps left out. */
+  apps: AppTotal[];
+  status: TrackerStatus;
+}
+
+/** Rust: `summary::CategorySec` */
+export interface CategorySec {
+  category: Category;
+  sec: number;
+}
+
+/** Rust: `summary::HourBucket` (command `get_hourly_timeline`) */
+export interface HourBucket {
+  startTs: number;
+  endTs: number;
+  activeSec: number;
+  idleSec: number;
+  /** Active time by category, largest first. */
+  categories: CategorySec[];
+}
+
+/** Rust: `summary::DaySummary` */
+export interface DaySummary {
+  day: string;
+  startTs: number;
+  endTs: number;
+  activeSec: number;
+  idleSec: number;
+  launches: number;
+  /** Active time by category, in the fixed category order. */
+  categories: CategorySec[];
+}
+
+/** Rust: `commands::RangeSummary` (command `get_range_summary`) */
+export interface RangeSummary {
+  totalActiveSec: number;
+  totalIdleSec: number;
+  totalLaunches: number;
+  days: DaySummary[];
+  categories: CategorySec[];
+  apps: AppTotal[];
+}
+
+/** Rust: `commands::AppDetail` (command `get_app_detail`) */
+export interface AppDetail {
+  app: AppInfo;
+  firstSeenTs: number;
+  totalActiveSec: number;
+  totalIdleSec: number;
+  totalLaunches: number;
+  days: DaySummary[];
+}
+
+/** Rust: `tracker::ForegroundApp` */
+export interface ForegroundApp {
+  appId: number;
+  name: string;
+}
+
+/** Rust: `tracker::AppUsage` */
+export interface AppUsage extends Usage {
+  appId: number;
+}
+
+/**
+ * Rust: `tracker::UsageTick` (event `usage:tick`, every second while the
+ * dashboard is open). `apps` holds only apps whose numbers changed.
+ */
+export interface UsageTick {
   day: string;
   totalActiveSec: number;
   totalIdleSec: number;
-  apps: AppTotal[];
+  foreground: ForegroundApp | null;
+  apps: AppUsage[];
   status: TrackerStatus;
 }
 

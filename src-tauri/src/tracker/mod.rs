@@ -8,16 +8,18 @@ pub mod ignore;
 pub mod session;
 pub mod writer;
 
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::db::queries;
+use crate::db::queries::{self, Usage};
 use crate::identity::names;
 use crate::launches::LaunchDetector;
 use crate::platform::{Platform, SystemEvent, exe_file_name};
@@ -39,6 +41,8 @@ pub struct TrackerConfig {
     pub ignore: IgnoreRules,
     /// Called with the ids of apps seen for the first time.
     pub on_new_apps: NewAppsListener,
+    /// Called every second while live updates are on (dashboard open).
+    pub on_usage: UsageListener,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +57,8 @@ pub enum TrackerMsg {
     Pause(PauseRequest),
     /// Save everything now, then reply on the given channel.
     Flush(Sender<()>),
+    /// Turns the 1-second [`UsageTick`]s on (dashboard open) or off.
+    Live(bool),
     Shutdown,
 }
 
@@ -67,7 +73,37 @@ pub struct TrackerStatus {
     pub paused_until: Option<i64>,
 }
 
+/// Live usage for the dashboard (SPEC §8 `usage:tick`). Totals are today's,
+/// to the second; `apps` lists only apps whose numbers changed since the
+/// previous tick (all of them on the first tick after going live).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTick {
+    pub day: String,
+    pub total_active_sec: i64,
+    pub total_idle_sec: i64,
+    pub foreground: Option<ForegroundApp>,
+    pub apps: Vec<AppUsage>,
+    pub status: TrackerStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundApp {
+    pub app_id: i64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUsage {
+    pub app_id: i64,
+    #[serde(flatten)]
+    pub usage: Usage,
+}
+
 pub type StatusListener = Box<dyn Fn(&TrackerStatus) + Send>;
+pub type UsageListener = Box<dyn Fn(&UsageTick) + Send>;
 pub type NewAppsListener = Box<dyn Fn(Vec<i64>) + Send>;
 
 /// Cheap handle to the tracker thread, kept in Tauri's managed state.
@@ -84,6 +120,10 @@ impl TrackerHandle {
 
     pub fn pause(&self, request: PauseRequest) {
         let _ = self.tx.send(TrackerMsg::Pause(request));
+    }
+
+    pub fn set_live(&self, on: bool) {
+        let _ = self.tx.send(TrackerMsg::Live(on));
     }
 
     /// Asks the tracker to save, and waits up to `timeout` for it to finish.
@@ -147,6 +187,12 @@ fn supervise<P: Platform>(mut worker: Worker<P>, rx: &Receiver<TrackerMsg>) {
     }
 }
 
+struct SavedUsage {
+    day: NaiveDate,
+    usage: HashMap<i64, Usage>,
+    hidden: HashSet<i64>,
+}
+
 struct Worker<P> {
     platform: P,
     conn: Connection,
@@ -163,6 +209,12 @@ struct Worker<P> {
     last_status: Option<TrackerStatus>,
     on_status: StatusListener,
     on_new_apps: NewAppsListener,
+    on_usage: UsageListener,
+    live: bool,
+    /// Today's saved usage, read once per save rather than every second.
+    saved_usage: Option<SavedUsage>,
+    /// What the previous tick reported, to send only changes.
+    last_usage: Option<(NaiveDate, HashMap<i64, Usage>)>,
     /// (exe, display name) of the foreground app, so the name isn't read
     /// from the database every tick. Cleared on flush to pick up renames.
     foreground_name: Option<(String, String)>,
@@ -193,6 +245,10 @@ impl<P: Platform> Worker<P> {
             last_status: None,
             on_status,
             on_new_apps: config.on_new_apps,
+            on_usage: config.on_usage,
+            live: false,
+            saved_usage: None,
+            last_usage: None,
             foreground_name: None,
         }
     }
@@ -280,6 +336,13 @@ impl<P: Platform> Worker<P> {
                 self.flush(now);
                 let _ = done.send(());
             }
+            TrackerMsg::Live(on) => {
+                self.live = on;
+                self.last_usage = None;
+                if on {
+                    self.publish_usage(now);
+                }
+            }
             TrackerMsg::Shutdown => {}
         }
     }
@@ -308,6 +371,9 @@ impl<P: Platform> Worker<P> {
         }
         if self.ticks.is_multiple_of(FLUSH_EVERY_TICKS) {
             self.flush(now);
+        }
+        if self.live {
+            self.publish_usage(now);
         }
     }
 
@@ -347,6 +413,7 @@ impl<P: Platform> Worker<P> {
             (self.on_new_apps)(created);
         }
         self.foreground_name = None;
+        self.saved_usage = None;
     }
 
     fn shutdown(&mut self) {
@@ -370,6 +437,89 @@ impl<P: Platform> Worker<P> {
         *lock(&self.status) = status.clone();
         (self.on_status)(&status);
         self.last_status = Some(status);
+    }
+
+    /// Sends a [`UsageTick`]: saved totals plus what's not saved yet.
+    fn publish_usage(&mut self, now: i64) {
+        let day = self.clock.day_of(now);
+        let (start, end) = self.clock.day_range(day);
+        let mut unsaved = self
+            .writer
+            .unsaved(&self.sessions.open_records(now), start, end);
+        if unsaved.keys().any(|exe| !self.writer.knows_app(exe)) {
+            // A new app: save now so it gets an id (and its name) right away.
+            self.flush(now);
+            unsaved = self
+                .writer
+                .unsaved(&self.sessions.open_records(now), start, end);
+        }
+        self.publish_status();
+        let foreground = self
+            .sessions
+            .foreground()
+            .map(str::to_owned)
+            .and_then(|exe| {
+                let app_id = self.writer.app_id(&exe)?;
+                Some(ForegroundApp {
+                    app_id,
+                    name: self.display_name(exe),
+                })
+            });
+
+        if self.saved_usage.as_ref().is_none_or(|s| s.day != day) {
+            let saved = queries::usage_by_app(&self.conn, start, end).and_then(|usage| {
+                Ok(SavedUsage {
+                    day,
+                    usage,
+                    hidden: queries::hidden_app_ids(&self.conn)?,
+                })
+            });
+            match saved {
+                Ok(saved) => self.saved_usage = Some(saved),
+                Err(e) => {
+                    log::warn!("could not read today's usage: {e}");
+                    return;
+                }
+            }
+        }
+        let Some(saved) = &self.saved_usage else {
+            return;
+        };
+        let mut usage = saved.usage.clone();
+        for (exe, extra) in unsaved {
+            if let Some(app_id) = self.writer.app_id(&exe) {
+                let entry = usage.entry(app_id).or_default();
+                entry.active_sec += extra.active_sec;
+                entry.idle_sec += extra.idle_sec;
+                entry.launches += extra.launches;
+            }
+        }
+        usage.retain(|id, _| !saved.hidden.contains(id));
+
+        let previous = self
+            .last_usage
+            .take()
+            .filter(|(last_day, _)| *last_day == day)
+            .map(|(_, map)| map);
+        let mut apps: Vec<AppUsage> = usage
+            .iter()
+            .filter(|(id, u)| previous.as_ref().and_then(|p| p.get(id)) != Some(u))
+            .map(|(id, u)| AppUsage {
+                app_id: *id,
+                usage: *u,
+            })
+            .collect();
+        apps.sort_by_key(|a| a.app_id);
+        let tick = UsageTick {
+            day: day.format("%Y-%m-%d").to_string(),
+            total_active_sec: usage.values().map(|u| u.active_sec).sum(),
+            total_idle_sec: usage.values().map(|u| u.idle_sec).sum(),
+            foreground,
+            apps,
+            status: lock(&self.status).clone(),
+        };
+        (self.on_usage)(&tick);
+        self.last_usage = Some((day, usage));
     }
 
     fn display_name(&mut self, exe: String) -> String {

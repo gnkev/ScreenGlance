@@ -7,9 +7,18 @@
   background: var(--surface);
   box-shadow: var(--shadow-card);
   font-weight: 700;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dot {
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;

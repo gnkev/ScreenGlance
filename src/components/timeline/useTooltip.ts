@@ -5,6 +5,8 @@ export interface TooltipLine {
   text: string;
   /** Shows the app's icon before the text. */
   app?: AppIconSource;
+  /** Shows a colour swatch before the text (e.g. a category). */
+  color?: string;
 }
 
 export interface TooltipContent {

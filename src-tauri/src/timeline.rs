@@ -102,7 +102,7 @@ pub fn build_days(
 }
 
 /// Spans overlapping the day, clipped to it.
-fn spans_in(sorted: &[Span], window: &DayWindow) -> Vec<Span> {
+pub(crate) fn spans_in(sorted: &[Span], window: &DayWindow) -> Vec<Span> {
     let lo = sorted.partition_point(|s| s.start < window.start - LOOKBACK_SEC);
     let hi = sorted.partition_point(|s| s.start < window.end);
     sorted

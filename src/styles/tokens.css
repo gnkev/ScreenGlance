@@ -6,8 +6,8 @@
 :root {
   color-scheme: light dark;
 
-  /* Nunito gets bundled locally in Phase 3; until then the Segoe fallback is used. */
-  --font-sans: "Nunito", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* Nunito, bundled with the app (@fontsource-variable/nunito); no web fonts. */
+  --font-sans: "Nunito Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 
   --radius-card: 24px;
   --radius-icon: 16px;
