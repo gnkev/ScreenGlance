@@ -88,6 +88,10 @@ impl<Z: LocalZone> DayClock<Z> {
         }
     }
 
+    pub fn zone(&self) -> &Z {
+        &self.zone
+    }
+
     /// When `day` starts, as a Unix timestamp.
     pub fn day_start(&self, day: NaiveDate) -> i64 {
         self.zone.timestamp_of(day.and_time(self.reset))

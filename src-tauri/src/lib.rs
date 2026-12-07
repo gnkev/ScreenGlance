@@ -8,6 +8,7 @@ mod db;
 mod identity;
 mod launches;
 mod limits;
+mod messages;
 mod paths;
 mod platform;
 mod settings;
@@ -15,6 +16,7 @@ mod summary;
 mod timeline;
 mod tracker;
 mod tray;
+mod widget;
 
 use std::error::Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -80,6 +82,11 @@ pub fn run() {
             commands::delete_limit,
             commands::snooze_limit,
             commands::current_alert,
+            commands::get_daily_message,
+            commands::get_widget_config,
+            commands::set_widget_options,
+            commands::hide_widget,
+            commands::open_dashboard,
         ])
         .build(context())
         .expect("error while building ScreenGlance");
@@ -156,10 +163,12 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     app.manage(tracker);
     app.manage(identity);
     app.manage(EventListener(Mutex::new(Some(listener))));
+    app.manage(widget::Widget::load(&ui_db));
     app.manage(commands::Db(Mutex::new(ui_db)));
     app.manage(commands::Clock(clock));
     app.manage(alerts::Alerts::default());
     tray::create(app)?;
+    widget::startup(app);
 
     if cfg!(debug_assertions) {
         dashboard::open(app);

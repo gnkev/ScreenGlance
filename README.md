@@ -6,7 +6,7 @@ limits and a desktop widget.
 
 **All data stays on your PC.** No accounts, no telemetry, no network calls.
 
-> Status: early development (Phase 4, time limits). See [SPEC.md](SPEC.md) for the full plan.
+> Status: early development (Phase 5, desktop widget). See [SPEC.md](SPEC.md) for the full plan.
 
 ## Features
 
@@ -17,7 +17,8 @@ Working now:
   screen time (fullscreen games and videos never go idle)
 - Launch counts, treating multi-process apps like Chrome or Discord as one launch
 - Timeline of a day, week, month or year, with idle periods in orange; hover a block for details
-- Tray icon: open the dashboard, pause tracking (15 min, 1 hour, until tomorrow), quit
+- Tray icon: open the dashboard, show or hide the widget, pause tracking (15 min, 1 hour, until
+  tomorrow), quit
 - Real app names and icons. Games get their name from your Steam, Epic, GOG or Xbox library, so
   `Game-Win64-Shipping.exe` shows up as the game's actual title. Apps without an icon get a colored
   monogram.
@@ -33,11 +34,15 @@ Working now:
   Bars fill live (green, amber at 70%, coral at 90%); at 90% a toast says how much time is left,
   and at 100% a popup offers "5 more minutes", "Add 30 min" or "OK, I'm done". Strict mode
   minimizes the app whenever it's opened until you add time; it never closes anything.
+- **Desktop widget:** a greeting and daily message, today's total (click it for the dashboard)
+  and top apps with live limit bars; the large size adds category and whole-PC limits. Drag it
+  anywhere; hover it for its toolbar (size, pinned to the desktop or always on top, OLED care,
+  dashboard, hide). It remembers its place and size on each monitor.
+- **Daily message:** picked from about 100 built-in templates to fit the time of day and your
+  stats (your longest coding day this week, a third late night of the same game, a light day so
+  far...). One per morning, afternoon, evening and night, never the same one twice within 3
+  days. Made on your PC; nothing is sent anywhere.
 - Animations respect Windows' "Animation effects" setting (off means quick fades only)
-
-Planned:
-
-- Draggable desktop widget with a daily personalized message and an OLED-friendly mode
 
 ## Requirements
 
@@ -110,12 +115,25 @@ its real name. All of this is read locally; nothing is looked up online.
 - Games in exclusive fullscreen draw over every window, so alerts may only appear after alt-tab
   (strict mode still minimizes the game).
 
+## The widget
+
+- Shown on first run. Hide it from its toolbar or the tray; it stays hidden until you show it
+  again from the tray. A hidden widget is closed, so it uses no memory.
+- **Pinned to the desktop** keeps it behind your windows. Windows' "Show desktop" (Win+D) hides
+  it along with everything else; click any window or show the widget from the tray to get it
+  back. **Always on top** keeps it above other windows.
+- **OLED care** moves the widget a few pixels every 5 minutes, dims it to 40% after 2 minutes
+  without the mouse over it, and uses a pure-black background in dark mode.
+- Positions are saved per monitor. If the monitor it was on is unplugged, it opens on the main
+  monitor.
+
 ## Project layout
 
 ```
 src/                     React + TypeScript front end
   screens/               Today, Week, Apps, Limits and App detail screens
   alerts/                the limit toast and popup (separate small windows)
+  widget/                the desktop widget (its own window)
   components/            sidebar, cards, app rows, app icon (or monogram), app settings form,
                          limit bar and limit editor
   components/charts/     category ring and stacked bar chart (plain SVG/CSS)
@@ -134,9 +152,11 @@ src-tauri/src/           Rust backend (Tauri 2)
   summary.rs             hourly and daily totals by category
   limits.rs              which limits apply, how much is used, which alerts are due
   alerts.rs              creates and places the toast and popup windows
+  widget.rs              the widget window: placement per monitor, pinned/on top, saved options
+  messages/              daily message: templates, the stats they use, and the picker
   db/                    SQLite schema, migrations and queries (limits in db/limits.rs)
   commands.rs            commands the UI calls (it also listens to the `usage:tick` and
-                         `app:new` events, sent only while the dashboard is open)
+                         `app:new` events, sent only while the dashboard or widget is open)
   tray.rs, dashboard.rs  tray menu and the on-demand dashboard window
 app-icon.png             source of the app icons (`npx tauri icon app-icon.png` regenerates
                          src-tauri/icons; tray.png is a hand-cut head-only version)

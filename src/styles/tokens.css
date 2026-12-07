@@ -72,9 +72,9 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The limit toast and popup windows: only their card is visible. */
-html[data-alert],
-html[data-alert] body {
+/* The limit toast, popup and widget windows: only their card is visible. */
+html[data-transparent],
+html[data-transparent] body {
   overflow: hidden;
   background: transparent;
 }

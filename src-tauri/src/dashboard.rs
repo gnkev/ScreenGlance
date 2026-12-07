@@ -43,6 +43,6 @@ pub fn open(app: &AppHandle) {
 
 fn set_live(app: &AppHandle, on: bool) {
     if let Some(tracker) = app.try_state::<TrackerHandle>() {
-        tracker.set_live(on);
+        tracker.set_live("dashboard", on);
     }
 }

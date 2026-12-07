@@ -228,3 +228,26 @@ export interface LimitAlert {
   /** The app was just minimized (strict mode). */
   blocked: boolean;
 }
+
+/** Rust: `messages::DailyMessage` (`get_daily_message`) */
+export interface DailyMessage {
+  /** "Good morning", "Good evening", ... */
+  greeting: string;
+  text: string;
+  slot: "morning" | "afternoon" | "evening" | "night";
+}
+
+export type WidgetSize = "small" | "medium" | "large";
+/** Pinned to the desktop (behind other windows) or always on top. */
+export type WidgetMode = "desktop" | "top";
+
+/** Rust: `widget::WidgetConfig` */
+export interface WidgetConfig {
+  size: WidgetSize;
+  mode: WidgetMode;
+  /** OLED care: drift a few px, dim when not hovered, pure black in dark theme. */
+  oled: boolean;
+}
+
+/** For `set_widget_options`: leave out what stays the same. */
+export type WidgetOptions = Partial<WidgetConfig>;

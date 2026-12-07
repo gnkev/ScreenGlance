@@ -6,14 +6,20 @@ import App from "./App";
 import { LimitPopup } from "./alerts/LimitPopup";
 import { ToastView } from "./alerts/ToastView";
 import { MotionRoot } from "./components/MotionRoot";
+import { Widget } from "./widget/Widget";
 import "./styles/tokens.css";
 
 // Every window loads this page; the window's label says what it shows.
 const label = getCurrentWindow().label;
-const view = label === "toast" ? <ToastView /> : label === "limit-popup" ? <LimitPopup /> : <App />;
-if (label === "toast" || label === "limit-popup") {
-  // Alert windows are transparent around their card.
-  document.documentElement.dataset.alert = "";
+const VIEWS: Record<string, () => React.ReactNode> = {
+  toast: () => <ToastView />,
+  "limit-popup": () => <LimitPopup />,
+  widget: () => <Widget />,
+};
+const view = VIEWS[label]?.() ?? <App />;
+if (label in VIEWS) {
+  // Alert and widget windows are transparent around their card.
+  document.documentElement.dataset.transparent = "";
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
