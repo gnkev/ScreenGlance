@@ -9,14 +9,29 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use super::session::Record;
+use super::session::{Record, RecordKind};
 use crate::db::queries;
 use crate::launches::Launch;
 
+/// Where an open record was saved, and how long it was then.
+#[derive(Clone, Copy, Debug)]
+struct SavedRow {
+    row: i64,
+    len: i64,
+}
+
+/// Seconds not yet in the database, per exe (see [`Writer::unsaved`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unsaved {
+    pub active_sec: i64,
+    pub idle_sec: i64,
+    pub launches: i64,
+}
+
 pub struct Writer {
     app_ids: HashMap<String, i64>,
-    /// Record id → database row id, for records saved while still open.
-    open_rows: HashMap<u64, i64>,
+    /// Record id → its database row, for records saved while still open.
+    open_rows: HashMap<u64, SavedRow>,
     finished: Vec<Record>,
     launches: Vec<Launch>,
     /// Apps created by flushes since the last `take_created_apps`.
@@ -40,6 +55,37 @@ impl Writer {
 
     pub fn knows_app(&self, exe: &str) -> bool {
         self.app_ids.contains_key(exe)
+    }
+
+    pub fn app_id(&self, exe: &str) -> Option<i64> {
+        self.app_ids.get(exe).copied()
+    }
+
+    /// Time and launches in `[start, end)` that the database doesn't have
+    /// yet: queued records and launches, plus how far each open record has
+    /// grown (or shrunk) since it was last saved. Database totals plus this
+    /// give live numbers without writing every second.
+    pub fn unsaved(&self, open: &[Record], start: i64, end: i64) -> HashMap<String, Unsaved> {
+        let mut out: HashMap<String, Unsaved> = HashMap::new();
+        for record in self.finished.iter().chain(open) {
+            // Records never cross a day boundary, so the start decides the day.
+            if record.start < start || record.start >= end {
+                continue;
+            }
+            let saved = self.open_rows.get(&record.id).map_or(0, |s| s.len);
+            let delta = (record.end - record.start) - saved;
+            let entry = out.entry(record.app.clone()).or_default();
+            match record.kind {
+                RecordKind::Active => entry.active_sec += delta,
+                RecordKind::Idle => entry.idle_sec += delta,
+            }
+        }
+        for launch in &self.launches {
+            if (start..end).contains(&launch.ts) {
+                out.entry(launch.exe.clone()).or_default().launches += 1;
+            }
+        }
+        out
     }
 
     pub fn queue_records(&mut self, records: Vec<Record>) {
@@ -83,7 +129,7 @@ impl Writer {
             self.write(&tx, record, &mut open_rows, &mut new_apps, now)?;
         }
         for launch in &self.launches {
-            let app_id = self.app_id(&tx, &launch.exe, &mut new_apps, now)?;
+            let app_id = self.get_or_create_app(&tx, &launch.exe, &mut new_apps, now)?;
             queries::insert_launch(&tx, app_id, launch.ts)?;
         }
         tx.commit()?;
@@ -100,29 +146,32 @@ impl Writer {
         &self,
         conn: &Connection,
         record: &Record,
-        open_rows: &mut HashMap<u64, i64>,
+        open_rows: &mut HashMap<u64, SavedRow>,
         new_apps: &mut HashMap<String, i64>,
         now: i64,
     ) -> rusqlite::Result<()> {
-        let has_time = record.end > record.start;
-        match (open_rows.get(&record.id).copied(), has_time) {
-            (Some(row), true) => queries::update_record_end(conn, record.kind, row, record.end)?,
-            (Some(row), false) => {
-                queries::delete_record(conn, record.kind, row)?;
+        let len = record.end - record.start;
+        match (open_rows.get(&record.id).copied(), len > 0) {
+            (Some(saved), true) => {
+                queries::update_record_end(conn, record.kind, saved.row, record.end)?;
+                open_rows.insert(record.id, SavedRow { len, ..saved });
+            }
+            (Some(saved), false) => {
+                queries::delete_record(conn, record.kind, saved.row)?;
                 open_rows.remove(&record.id);
             }
             (None, true) => {
-                let app_id = self.app_id(conn, &record.app, new_apps, now)?;
+                let app_id = self.get_or_create_app(conn, &record.app, new_apps, now)?;
                 let row =
                     queries::insert_record(conn, record.kind, app_id, record.start, record.end)?;
-                open_rows.insert(record.id, row);
+                open_rows.insert(record.id, SavedRow { row, len });
             }
             (None, false) => {}
         }
         Ok(())
     }
 
-    fn app_id(
+    fn get_or_create_app(
         &self,
         conn: &Connection,
         exe: &str,
@@ -194,6 +243,35 @@ mod tests {
             .unwrap();
         assert!(rows(&conn, "sessions").is_empty());
         assert_eq!(rows(&conn, "idle_periods"), vec![(100, 400)]);
+    }
+
+    #[test]
+    fn unsaved_counts_only_what_the_database_lacks() {
+        let mut conn = open_in_memory().unwrap();
+        let mut writer = Writer::new(&conn);
+        writer
+            .flush(&mut conn, &[record(1, RecordKind::Active, 0, 30)], 30)
+            .unwrap();
+        // The open record grew by 12 s and an idle period started since the flush.
+        let open = [
+            record(1, RecordKind::Active, 0, 42),
+            record(2, RecordKind::Idle, 42, 50),
+        ];
+        writer.queue_launches(vec![Launch {
+            exe: r"C:\a\Code.exe".into(),
+            ts: 45,
+        }]);
+        let unsaved = writer.unsaved(&open, 0, 100);
+        assert_eq!(
+            unsaved[r"C:\a\Code.exe"],
+            Unsaved {
+                active_sec: 12,
+                idle_sec: 8,
+                launches: 1
+            }
+        );
+        // Outside the day window: nothing.
+        assert!(writer.unsaved(&open, 100, 200).is_empty());
     }
 
     #[test]

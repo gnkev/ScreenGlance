@@ -1,27 +1,22 @@
-.shell {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  max-width: 1100px;
+.layout {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  height: 100vh;
+}
+
+.main {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.screen {
+  max-width: 1120px;
   margin: 0 auto;
   padding: var(--space-6);
 }
 
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.title {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 800;
-}
-
 .error {
-  margin: 0;
+  margin: var(--space-4) var(--space-6) 0;
   color: var(--danger);
   font-weight: 700;
 }

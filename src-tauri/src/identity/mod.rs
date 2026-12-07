@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-use crate::db::queries::{self, AppIdentity, IdentityUpdate};
+use crate::db::queries::{self, AppIdentity, AppInfo, IdentityUpdate};
 use crate::platform::exe_file_name;
 use crate::platform::windows::shell::{self, ComApartment};
 use crate::platform::windows::version_info;
@@ -93,13 +93,20 @@ impl IdentityHandle {
     }
 }
 
-pub fn spawn(conn: Connection, icons_dir: PathBuf) -> std::io::Result<IdentityHandle> {
+/// Called with each newly seen app once its name and icon are resolved.
+pub type NewAppListener = Box<dyn Fn(AppInfo) + Send>;
+
+pub fn spawn(
+    conn: Connection,
+    icons_dir: PathBuf,
+    on_new_app: NewAppListener,
+) -> std::io::Result<IdentityHandle> {
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
     let thread = thread::Builder::new()
         .name("identity".into())
-        .spawn(move || run(conn, icons_dir, &rx, &worker_stop))?;
+        .spawn(move || run(conn, icons_dir, &rx, &worker_stop, &on_new_app))?;
     Ok(IdentityHandle {
         tx,
         stop,
@@ -107,7 +114,13 @@ pub fn spawn(conn: Connection, icons_dir: PathBuf) -> std::io::Result<IdentityHa
     })
 }
 
-fn run(conn: Connection, icons_dir: PathBuf, rx: &Receiver<Msg>, stop: &AtomicBool) {
+fn run(
+    conn: Connection,
+    icons_dir: PathBuf,
+    rx: &Receiver<Msg>,
+    stop: &AtomicBool,
+    on_new_app: &NewAppListener,
+) {
     // Holding `com` keeps COM initialized on this thread until `run` returns.
     let com = ComApartment::init()
         .inspect_err(|e| log::warn!("COM unavailable; app icons disabled: {e}"))
@@ -152,6 +165,11 @@ fn run(conn: Connection, icons_dir: PathBuf, rx: &Receiver<Msg>, stop: &AtomicBo
             }
             match queries::app_identities(&worker.conn, Some(id)) {
                 Ok(apps) => apps.iter().for_each(|app| worker.resolve_safely(app)),
+                Err(e) => log::error!("could not load app {id}: {e}"),
+            }
+            match queries::app_info(&worker.conn, id) {
+                Ok(Some(info)) => on_new_app(info),
+                Ok(None) => {}
                 Err(e) => log::error!("could not load app {id}: {e}"),
             }
         }

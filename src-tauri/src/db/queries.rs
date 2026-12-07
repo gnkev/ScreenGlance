@@ -1,7 +1,7 @@
 //! SQL queries. Every function takes `&Connection`, which also accepts a
 //! transaction (a `Transaction` derefs to a `Connection`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -58,12 +58,12 @@ pub struct AppInfo {
     pub hidden: bool,
 }
 
-/// Columns read by [`app_info`], for a query over `apps a`.
+/// Columns read by [`app_info_row`], for a query over `apps a`.
 const APP_INFO_COLUMNS: &str = "a.id, a.exe_path, COALESCE(a.custom_name, a.display_name),
      a.display_name, a.custom_name, COALESCE(a.category, 'Other'),
      CASE WHEN a.icon_path IS NOT NULL THEN COALESCE(a.identity_at, 0) END, a.hidden";
 
-fn app_info(row: &Row<'_>) -> rusqlite::Result<AppInfo> {
+fn app_info_row(row: &Row<'_>) -> rusqlite::Result<AppInfo> {
     let exe_path: String = row.get(1)?;
     Ok(AppInfo {
         app_id: row.get(0)?,
@@ -83,7 +83,32 @@ pub fn list_apps(conn: &Connection) -> rusqlite::Result<Vec<AppInfo>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {APP_INFO_COLUMNS} FROM apps a ORDER BY COALESCE(a.custom_name, a.display_name) COLLATE NOCASE"
     ))?;
-    let rows = stmt.query_map([], app_info)?;
+    let rows = stmt.query_map([], app_info_row)?;
+    rows.collect()
+}
+
+pub fn app_info(conn: &Connection, app_id: i64) -> rusqlite::Result<Option<AppInfo>> {
+    conn.query_row(
+        &format!("SELECT {APP_INFO_COLUMNS} FROM apps a WHERE a.id = ?1"),
+        [app_id],
+        app_info_row,
+    )
+    .optional()
+}
+
+/// When the app was first seen (Unix seconds).
+pub fn app_created_at(conn: &Connection, app_id: i64) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT created_at FROM apps WHERE id = ?1",
+        [app_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub fn hidden_app_ids(conn: &Connection) -> rusqlite::Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM apps WHERE hidden = 1")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
     rows.collect()
 }
 
@@ -275,8 +300,37 @@ pub fn spans_in_range(
              WHERE start_ts >= ?1 AND start_ts < ?2 ORDER BY start_ts"
         }
     };
+    query_spans(conn, sql, params![start, end])
+}
+
+/// Like [`spans_in_range`], for one app.
+pub fn app_spans_in_range(
+    conn: &Connection,
+    kind: RecordKind,
+    app_id: i64,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<Vec<Span>> {
+    let sql = match kind {
+        RecordKind::Active => {
+            "SELECT app_id, start_ts, end_ts FROM sessions
+             WHERE app_id = ?1 AND start_ts >= ?2 AND start_ts < ?3 ORDER BY start_ts"
+        }
+        RecordKind::Idle => {
+            "SELECT app_id, start_ts, end_ts FROM idle_periods
+             WHERE app_id = ?1 AND start_ts >= ?2 AND start_ts < ?3 ORDER BY start_ts"
+        }
+    };
+    query_spans(conn, sql, params![app_id, start, end])
+}
+
+fn query_spans(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Span>> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let rows = stmt.query_map(params![start, end], |row| {
+    let rows = stmt.query_map(params, |row| {
         Ok(Span {
             app_id: row.get(0)?,
             start: row.get(1)?,
@@ -284,6 +338,69 @@ pub fn spans_in_range(
         })
     })?;
     rows.collect()
+}
+
+/// Launch times in `[start, end)`, sorted, for one app or (`None`) all apps.
+pub fn launch_times(
+    conn: &Connection,
+    app_id: Option<i64>,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT ts FROM launches
+         WHERE ts >= ?1 AND ts < ?2 AND (?3 IS NULL OR app_id = ?3) ORDER BY ts",
+    )?;
+    let rows = stmt.query_map(params![start, end, app_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// One app's time and launches over some period.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub active_sec: i64,
+    pub idle_sec: i64,
+    pub launches: i64,
+}
+
+/// Saved usage per app in `[start, end)`, hidden apps included.
+pub fn usage_by_app(
+    conn: &Connection,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<HashMap<i64, Usage>> {
+    let mut out: HashMap<i64, Usage> = HashMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT app_id, SUM(end_ts - start_ts) FROM sessions
+         WHERE start_ts >= ?1 AND start_ts < ?2 GROUP BY app_id",
+    )?;
+    for row in stmt.query_map(params![start, end], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get(1)?))
+    })? {
+        let (id, sec) = row?;
+        out.entry(id).or_default().active_sec = sec;
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT app_id, SUM(end_ts - start_ts) FROM idle_periods
+         WHERE start_ts >= ?1 AND start_ts < ?2 GROUP BY app_id",
+    )?;
+    for row in stmt.query_map(params![start, end], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get(1)?))
+    })? {
+        let (id, sec) = row?;
+        out.entry(id).or_default().idle_sec = sec;
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT app_id, COUNT(*) FROM launches WHERE ts >= ?1 AND ts < ?2 GROUP BY app_id",
+    )?;
+    for row in stmt.query_map(params![start, end], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get(1)?))
+    })? {
+        let (id, count) = row?;
+        out.entry(id).or_default().launches = count;
+    }
+    Ok(out)
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -316,7 +433,7 @@ pub fn app_totals(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<V
     ))?;
     let rows = stmt.query_map(params![start, end], |row| {
         Ok(AppTotal {
-            app: app_info(row)?,
+            app: app_info_row(row)?,
             active_sec: row.get(8)?,
             idle_sec: row.get(9)?,
             launches: row.get(10)?,
@@ -421,6 +538,23 @@ mod tests {
                 totals[0].launches
             ),
             ("Code", 400, 100, 1)
+        );
+        let usage = usage_by_app(&conn, 0, 1000).unwrap();
+        assert_eq!(
+            usage[&code],
+            Usage {
+                active_sec: 400,
+                idle_sec: 100,
+                launches: 1
+            }
+        );
+        assert_eq!(launch_times(&conn, None, 0, 1000).unwrap(), vec![90, 150]);
+        assert_eq!(launch_times(&conn, Some(game), 0, 1000).unwrap(), vec![150]);
+        assert_eq!(
+            app_spans_in_range(&conn, RecordKind::Active, code, 0, 1000)
+                .unwrap()
+                .len(),
+            2
         );
         assert_eq!(
             (

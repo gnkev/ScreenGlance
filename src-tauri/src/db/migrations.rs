@@ -9,6 +9,7 @@ use crate::unix_now;
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("schema_v1.sql")),
     (2, include_str!("schema_v2.sql")),
+    (3, include_str!("schema_v3.sql")),
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {

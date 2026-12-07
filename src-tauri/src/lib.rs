@@ -9,6 +9,7 @@ mod launches;
 mod paths;
 mod platform;
 mod settings;
+mod summary;
 mod timeline;
 mod tracker;
 mod tray;
@@ -18,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::http::{Request, Response, StatusCode, header};
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
 use identity::IdentityHandle;
@@ -65,7 +66,10 @@ pub fn run() {
         .setup(|app| setup(app.handle()))
         .register_uri_scheme_protocol(ICON_SCHEME, |_ctx, request| serve_icon(&request))
         .invoke_handler(tauri::generate_handler![
-            commands::debug_today_totals,
+            commands::get_today_summary,
+            commands::get_hourly_timeline,
+            commands::get_range_summary,
+            commands::get_app_detail,
             commands::get_timeline,
             commands::list_apps,
             commands::update_app,
@@ -94,7 +98,15 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
 
     let ui_db = db::open(&db_path)?;
     let tracker_db = db::open(&db_path)?;
-    let identity = identity::spawn(db::open(&db_path)?, paths::icons_dir()?)?;
+    // Events go to every open window; with none open they cost nothing.
+    let emitter = app.clone();
+    let identity = identity::spawn(
+        db::open(&db_path)?,
+        paths::icons_dir()?,
+        Box::new(move |info| {
+            let _ = emitter.emit("app:new", info);
+        }),
+    )?;
     let settings = settings::Settings::load(&ui_db);
     let clock = DayClock::new(SystemZone, settings.day_reset);
     let own_exe = std::env::current_exe()
@@ -106,6 +118,12 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         clock,
         ignore: IgnoreRules::new(&settings.ignore_exes, own_exe.as_deref()),
         on_new_apps: identity.notifier(),
+        on_usage: Box::new({
+            let emitter = app.clone();
+            move |tick| {
+                let _ = emitter.emit("usage:tick", tick);
+            }
+        }),
     };
     let tray_app = app.clone();
     let tracker = tracker::spawn(

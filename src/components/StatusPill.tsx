@@ -24,12 +24,13 @@ export function StatusPill({ status }: { status: TrackerStatus }) {
         key={text}
         className={styles.pill}
         data-tone={tone}
+        title={text}
         initial={{ opacity: 0, scale: 0.85 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.85 }}
       >
         <span className={styles.dot} />
-        {text}
+        <span className={styles.text}>{text}</span>
       </motion.span>
     </AnimatePresence>
   );

@@ -18,7 +18,7 @@ const RANGES: { kind: RangeKind; label: string }[] = [
   { kind: "year", label: "Year" },
 ];
 
-const REFRESH_MS = 5000;
+const REFRESH_MS = 30_000;
 
 interface Loaded {
   key: string;
@@ -26,9 +26,17 @@ interface Loaded {
   nowTs: number;
 }
 
+interface Props {
+  today: string | null;
+  /** Which tabs to offer; all four by default. */
+  ranges?: RangeKind[];
+  initialRange?: RangeKind;
+}
+
 /** Usage over a day, week, month or year, with idle time in orange. */
-export function Timeline({ today }: { today: string | null }) {
-  const [range, setRange] = useState<RangeKind>("day");
+export function Timeline({ today, ranges, initialRange = "day" }: Props) {
+  const [range, setRange] = useState<RangeKind>(initialRange);
+  const tabs = ranges ? RANGES.filter((r) => ranges.includes(r.kind)) : RANGES;
   // null = follow today, so the view rolls over at the day reset time.
   const [anchor, setAnchor] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -88,7 +96,7 @@ export function Timeline({ today }: { today: string | null }) {
     <section className={styles.card}>
       <header className={styles.header}>
         <div className={styles.tabs} role="tablist">
-          {RANGES.map(({ kind, label }) => (
+          {tabs.map(({ kind, label }) => (
             <button
               key={kind}
               role="tab"

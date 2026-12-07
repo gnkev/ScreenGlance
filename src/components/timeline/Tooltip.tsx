@@ -34,6 +34,9 @@ export function Tooltip({ state, nodeRef }: Props) {
                   {state.content.lines.map((line, i) => (
                     <li key={`${i}-${line.text}`} className={styles.line}>
                       {line.app && <AppIcon app={line.app} size={16} />}
+                      {line.color && (
+                        <i className={styles.swatch} style={{ background: line.color }} />
+                      )}
                       <span>{line.text}</span>
                     </li>
                   ))}

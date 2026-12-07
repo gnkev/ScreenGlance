@@ -1,0 +1,50 @@
+.historyTitle {
+  margin: var(--space-3) 0 var(--space-4);
+  font-size: 22px;
+  font-weight: 900;
+}
+
+.placeholder {
+  height: 200px;
+  border-radius: 16px;
+  background: var(--track);
+  opacity: 0.5;
+}
+
+.categories {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.categories li {
+  display: grid;
+  grid-template-columns: 1fr auto 48px;
+  align-items: center;
+  gap: var(--space-3);
+  font-weight: 700;
+}
+
+.categoryName {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.categoryName i {
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+}
+
+.categories strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.share {
+  color: var(--text-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

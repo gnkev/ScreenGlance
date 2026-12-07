@@ -6,7 +6,7 @@ limits and a desktop widget.
 
 **All data stays on your PC.** No accounts, no telemetry, no network calls.
 
-> Status: early development (Phase 2, app names, icons and categories). See [SPEC.md](SPEC.md) for the full plan.
+> Status: early development (Phase 3, the dashboard). See [SPEC.md](SPEC.md) for the full plan.
 
 ## Features
 
@@ -22,11 +22,17 @@ Working now:
   `Game-Win64-Shipping.exe` shows up as the game's actual title. Apps without an icon get a colored
   monogram.
 - Categories (Games, Coding, Social, Browsing, Entertainment, Productivity, Other), guessed for
-  well-known apps and games; rename or recategorize any app with the pencil button
+  well-known apps and games
+- **Today:** screen time by category, top apps (re-ordering as you use them), hour-by-hour chart
+  and the day's sessions. Numbers tick up live, once a second, while the dashboard is open.
+- **Week:** day-by-day bars by category, comparison with the same days last week, top apps and
+  categories, and a month/year history
+- **Apps:** search and filter every app seen; each app has a 30-day history, launches per day,
+  and settings to rename, recategorize or hide it (hidden apps are left out of all totals)
+- Animations respect Windows' "Animation effects" setting (off means quick fades only)
 
 Planned:
 
-- Polished Today and Week dashboards with live updates
 - Per-app, per-category and whole-PC time limits with gentle or strict mode
 - Draggable desktop widget with a daily personalized message and an OLED-friendly mode
 
@@ -94,9 +100,12 @@ its real name. All of this is read locally; nothing is looked up online.
 
 ```
 src/                     React + TypeScript front end
-  components/            AppIcon (icon or monogram), today's apps list and editor
+  screens/               Today, Week, Apps and App detail screens
+  components/            sidebar, cards, app rows, app icon (or monogram), app settings form
+  components/charts/     category ring and stacked bar chart (plain SVG/CSS)
   components/timeline/   day/week/month/year timeline and its tooltip
-  lib/                   API wrappers, formatting, dates, categories, monograms, animation
+  lib/                   API wrappers, live usage store, navigation, formatting, dates,
+                         categories, monograms, animation
   styles/                design tokens (colors, radii, spacing)
   types/api.ts           types shared with the Rust backend
 src-tauri/src/           Rust backend (Tauri 2)
@@ -106,8 +115,10 @@ src-tauri/src/           Rust backend (Tauri 2)
                          version info, registry, shell icons, PNG encoding)
   launches.rs            launch detection
   timeline.rs            builds timeline blocks for the dashboard
+  summary.rs             hourly and daily totals by category
   db/                    SQLite schema, migrations and queries
-  commands.rs            commands the UI calls
+  commands.rs            commands the UI calls (it also listens to the `usage:tick` and
+                         `app:new` events, sent only while the dashboard is open)
   tray.rs, dashboard.rs  tray menu and the on-demand dashboard window
 app-icon.png             source of the app icons (`npx tauri icon app-icon.png` regenerates
                          src-tauri/icons; tray.png is a hand-cut head-only version)
