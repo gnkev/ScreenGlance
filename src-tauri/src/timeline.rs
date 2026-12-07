@@ -230,6 +230,7 @@ mod tests {
                     category: "Other".into(),
                     icon_version: None,
                     hidden: false,
+                    custom_icon: false,
                 };
                 (id, info)
             })

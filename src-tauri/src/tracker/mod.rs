@@ -56,8 +56,13 @@ pub struct TrackerConfig {
 pub enum PauseRequest {
     ForSeconds(i64),
     UntilTomorrow,
+    /// Until [`PauseRequest::Resume`]: before the disclaimer is accepted.
+    UntilResumed,
     Resume,
 }
+
+/// `paused_until` while paused until resumed: the last second of year 9999.
+pub const UNTIL_RESUMED: i64 = 253_402_300_799;
 
 pub enum TrackerMsg {
     System(SystemEvent),
@@ -68,6 +73,11 @@ pub enum TrackerMsg {
     Live(bool),
     /// Limits, time added to them or app categories changed: reload them.
     LimitsChanged,
+    /// New idle timeout and ignore list from the Settings screen.
+    Configure {
+        idle_threshold_sec: i64,
+        ignore: IgnoreRules,
+    },
     Shutdown,
 }
 
@@ -147,6 +157,13 @@ impl TrackerHandle {
 
     pub fn limits_changed(&self) {
         let _ = self.tx.send(TrackerMsg::LimitsChanged);
+    }
+
+    pub fn configure(&self, idle_threshold_sec: i64, ignore: IgnoreRules) {
+        let _ = self.tx.send(TrackerMsg::Configure {
+            idle_threshold_sec,
+            ignore,
+        });
     }
 
     /// Asks the tracker to save, and waits up to `timeout` for it to finish.
@@ -377,6 +394,7 @@ impl<P: Platform> Worker<P> {
                 self.paused_until = match request {
                     PauseRequest::ForSeconds(secs) => Some(now + secs),
                     PauseRequest::UntilTomorrow => Some(self.clock.next_boundary(now)),
+                    PauseRequest::UntilResumed => Some(UNTIL_RESUMED),
                     PauseRequest::Resume => None,
                 };
                 log::info!("pause: {request:?}");
@@ -397,6 +415,18 @@ impl<P: Platform> Worker<P> {
             TrackerMsg::LimitsChanged => {
                 self.limits = None;
                 self.saved_usage = None; // also re-reads categories
+            }
+            TrackerMsg::Configure {
+                idle_threshold_sec,
+                ignore,
+            } => {
+                log::info!("settings changed: idle timeout {idle_threshold_sec} s");
+                self.idle_threshold = idle_threshold_sec;
+                self.sessions.set_idle_threshold(idle_threshold_sec);
+                self.ignore = ignore;
+                // The app in front may be ignored now (or no longer).
+                let app = self.observe_foreground();
+                self.sessions.foreground_changed(now, app.as_deref());
             }
             TrackerMsg::Shutdown => {}
         }

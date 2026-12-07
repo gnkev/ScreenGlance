@@ -1,10 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { AnimatedValue } from "../components/AnimatedValue";
 import { AppIcon } from "../components/AppIcon";
 import { LimitBar } from "../components/LimitBar";
 import { LimitIcon } from "../components/LimitIcon";
+import { WidgetOptionsForm } from "../components/WidgetOptionsForm";
 import { api } from "../lib/api";
 import { formatDuration } from "../lib/format";
 import {
@@ -19,17 +20,16 @@ import {
   useLimits,
 } from "../lib/limits";
 import { selectApp, selectUsage, startLiveUsage, useLive } from "../lib/liveUsage";
-import type { LimitInfo, WidgetConfig, WidgetOptions, WidgetSize } from "../types/api";
-import { useDailyMessage, useFitWindow, useOled, useWidgetConfig } from "./hooks";
+import { SIZE_LABELS, setWidgetOptions, showWidget, useWidgetConfig } from "../lib/settings";
+import type { LimitInfo, WidgetConfig, WidgetSize } from "../types/api";
+import { useDailyMessage, useFitWindow, useOled } from "./hooks";
 import styles from "./Widget.module.css";
-
-const TOP_APPS = 3;
 
 /**
  * The desktop widget (SPEC §10): greeting and daily message, today's total
  * (click it for the dashboard), top apps with live limit bars, and on the
  * large size the category and whole-PC limits. Drag it anywhere; hover it
- * for the toolbar.
+ * for the toolbar, whose ⚙ opens the widget's settings in the card.
  */
 export function Widget() {
   useEffect(() => startLiveUsage(), []);
@@ -40,33 +40,38 @@ export function Widget() {
     if (day) void reloadLimits();
   }, [day]);
 
-  const [config, change] = useWidgetConfig();
+  const config = useWidgetConfig();
   const message = useDailyMessage();
   const [hovered, setHovered] = useState(false);
-  const oled = useOled(config?.oled ?? false, hovered);
+  const [panel, setPanel] = useState(false);
+  const oled = useOled(config, hovered || panel);
+  const reduceMotion = useReducedMotion();
   const card = useRef<HTMLDivElement>(null);
-  useFitWindow(card, config?.size);
+  const size = config?.size ?? "medium";
+  useFitWindow(card, config ? panel || size !== "small" : null);
 
-  // Drag from anywhere except the buttons.
+  // Drag from anywhere except buttons and the settings panel.
   const drag = (e: MouseEvent) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    const target = e.target as HTMLElement;
+    if (e.button !== 0 || target.closest("button, [data-no-drag]")) return;
     void getCurrentWindow().startDragging();
   };
 
-  const size = config?.size ?? "medium";
+  const showMessage = config?.showMessage ?? true;
   return (
     <div className={styles.stage}>
       <motion.div
         ref={card}
         className={styles.card}
         data-size={size}
-        data-oled={config?.oled ?? false}
+        data-black={!!config?.oled && config.oledBlack}
         initial={{ opacity: 0, scale: 0.96 }}
-        animate={{ opacity: oled.dim ? 0.4 : 1, scale: 1, x: oled.x, y: oled.y }}
+        animate={{ opacity: oled.opacity, scale: 1, x: oled.x, y: oled.y }}
         transition={{
           opacity: { duration: oled.dim ? 1.5 : 0.25 },
-          x: { duration: 2 },
-          y: { duration: 2 },
+          // The drift is slow so it's never noticed; instant with reduced motion.
+          x: { duration: reduceMotion ? 0 : 2 },
+          y: { duration: reduceMotion ? 0 : 2 },
         }}
         onMouseEnter={() => {
           setHovered(true);
@@ -75,19 +80,54 @@ export function Widget() {
         onMouseLeave={() => setHovered(false)}
         onMouseDown={drag}
       >
-        <div className={styles.greeting}>{message?.greeting ?? "Hello"}</div>
+        <div className={styles.greeting}>
+          {panel ? "Widget settings" : (message?.greeting ?? "Hello")}
+        </div>
         <AnimatePresence>
-          {hovered && config && <Toolbar config={config} change={change} />}
+          {(hovered || panel) && config && (
+            <Toolbar config={config} panel={panel} togglePanel={() => setPanel((p) => !p)} />
+          )}
         </AnimatePresence>
-        {size !== "small" && message && <p className={styles.message}>{message.text}</p>}
-        <Total />
-        {size === "small" ? (
-          message && <p className={styles.message}>{message.text}</p>
+        {panel && config ? (
+          <SettingsPanel config={config} onClose={() => setPanel(false)} />
         ) : (
-          <TopApps />
+          <>
+            {size !== "small" && showMessage && message && (
+              <p className={styles.message}>{message.text}</p>
+            )}
+            <Total />
+            {size === "small" ? (
+              showMessage && message && <p className={styles.message}>{message.text}</p>
+            ) : (
+              <TopApps count={config?.topApps ?? 3} />
+            )}
+            {size === "large" && <OtherLimits />}
+          </>
         )}
-        {size === "large" && <OtherLimits />}
       </motion.div>
+    </div>
+  );
+}
+
+/** The widget's options, inside the card. */
+function SettingsPanel({ config, onClose }: { config: WidgetConfig; onClose: () => void }) {
+  return (
+    <div className={styles.panel} data-no-drag>
+      <WidgetOptionsForm config={config} compact />
+      <div className={styles.panelActions}>
+        <button
+          className={styles.link}
+          onClick={() => {
+            onClose();
+            void api.openDashboard("settings");
+          }}
+        >
+          All settings…
+        </button>
+        <button className={styles.done} onClick={onClose}>
+          Done
+        </button>
+      </div>
     </div>
   );
 }
@@ -106,10 +146,10 @@ function Total() {
   );
 }
 
-function TopApps() {
+function TopApps({ count }: { count: number }) {
   const order = useLive((s) => s.order);
   const usage = useLive((s) => s.usage);
-  const top = order.filter((id) => (usage.get(id)?.activeSec ?? 0) > 0).slice(0, TOP_APPS);
+  const top = order.filter((id) => (usage.get(id)?.activeSec ?? 0) > 0).slice(0, count);
   if (top.length === 0) return <p className={styles.empty}>Nothing tracked yet today.</p>;
   return (
     <ul className={styles.list}>
@@ -206,12 +246,15 @@ const NEXT_SIZE: Record<WidgetSize, WidgetSize> = {
 
 function Toolbar({
   config,
-  change,
+  panel,
+  togglePanel,
 }: {
   config: WidgetConfig;
-  change: (options: WidgetOptions) => void;
+  panel: boolean;
+  togglePanel: () => void;
 }) {
   const pinned = config.mode === "desktop";
+  const next = NEXT_SIZE[config.size];
   return (
     <motion.div
       className={styles.toolbar}
@@ -221,8 +264,8 @@ function Toolbar({
       transition={{ duration: 0.15 }}
     >
       <ToolButton
-        label={`Size: ${config.size}. Switch to ${NEXT_SIZE[config.size]}`}
-        onClick={() => change({ size: NEXT_SIZE[config.size] })}
+        label={`Size: ${SIZE_LABELS[config.size]}. Click for ${SIZE_LABELS[next]}`}
+        onClick={() => setWidgetOptions({ size: next })}
       >
         <span className={styles.sizeLetter}>{config.size.charAt(0).toUpperCase()}</span>
       </ToolButton>
@@ -235,23 +278,23 @@ function Toolbar({
             : "Keep on top: on. Click to let it sit behind your windows"
         }
         active={!pinned}
-        onClick={() => change({ mode: pinned ? "top" : "desktop" })}
+        onClick={() => setWidgetOptions({ mode: pinned ? "top" : "desktop" })}
       >
         <Icon d="M12 17v5M8 3h8l-1.5 6L18 12.5H6L9.5 9 8 3Z" />
       </ToolButton>
       <ToolButton
-        label={config.oled ? "OLED care is on. Turn off" : "OLED care is off. Turn on"}
-        active={config.oled}
-        onClick={() => change({ oled: !config.oled })}
+        label={panel ? "Close widget settings" : "Widget settings (OLED care and more)"}
+        active={panel}
+        onClick={togglePanel}
       >
-        <Icon d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" />
+        <Icon d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
       </ToolButton>
       <ToolButton label="Open the dashboard" onClick={() => void api.openDashboard()}>
         <Icon d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
       </ToolButton>
       <ToolButton
-        label="Hide the widget (show it again from the tray)"
-        onClick={() => void api.hideWidget()}
+        label="Hide the widget (show it again from the tray or Settings)"
+        onClick={() => showWidget(false)}
       >
         <Icon d="M6 6l12 12M18 6 6 18" />
       </ToolButton>

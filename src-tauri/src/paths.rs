@@ -22,6 +22,14 @@ pub fn db_path() -> io::Result<PathBuf> {
     Ok(data_dir()?.join("data.db"))
 }
 
+/// Icons the user picked: `icons\custom\<app id>.png`. Kept apart from the
+/// cache, which is rebuilt from the apps themselves.
+pub fn custom_icons_dir() -> io::Result<PathBuf> {
+    let dir = icons_dir()?.join("custom");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 /// Cached app icons: `icons\<app id>.png`.
 pub fn icons_dir() -> io::Result<PathBuf> {
     let dir = data_dir()?.join("icons");

@@ -1,12 +1,12 @@
-//! Tray icon and menu (SPEC §12): open dashboard, show or hide the widget,
-//! pause, resume, quit.
+//! Tray icon and menu (SPEC §12): open the dashboard or its settings, show
+//! or hide the widget, pause, resume, quit.
 
 use chrono::{Local, TimeZone};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::tracker::{PauseRequest, TrackerHandle, TrackerStatus};
+use crate::tracker::{PauseRequest, TrackerHandle, TrackerStatus, UNTIL_RESUMED};
 use crate::{dashboard, widget};
 
 const TRAY_ID: &str = "main";
@@ -20,6 +20,7 @@ struct TrayMenu {
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open dashboard", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
     let show_widget =
         CheckMenuItem::with_id(app, "widget", "Show widget", true, false, None::<&str>)?;
     let pause_15m = MenuItem::with_id(app, "pause_15m", "For 15 minutes", true, None::<&str>)?;
@@ -38,8 +39,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let separator_2 = PredefinedMenuItem::separator(app)?;
 
     // `&dyn IsMenuItem` lets one list hold different kinds of menu entries.
-    let items: [&dyn IsMenuItem<Wry>; 7] = [
+    let items: [&dyn IsMenuItem<Wry>; 8] = [
         &open,
+        &settings,
         &show_widget,
         &separator_1,
         &pause,
@@ -85,6 +87,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     };
     match id {
         "open" => dashboard::open(app),
+        "settings" => dashboard::open_at(app, Some("settings")),
         // The menu ticks or unticks the item itself before telling us.
         "widget" => {
             let checked = app
@@ -136,7 +139,9 @@ fn apply_status(app: &AppHandle, status: &TrackerStatus) {
 }
 
 fn tooltip(status: &TrackerStatus) -> String {
-    if let Some(until) = status.paused_until {
+    if status.paused_until == Some(UNTIL_RESUMED) {
+        "ScreenGlance: paused".into()
+    } else if let Some(until) = status.paused_until {
         let time = Local
             .timestamp_opt(until, 0)
             .single()

@@ -6,7 +6,22 @@ export type Route =
   | { name: "week" }
   | { name: "apps" }
   | { name: "limits" }
+  | { name: "settings" }
   | { name: "app"; appId: number };
+
+/** Sections that can be opened by name (from the tray or the widget). */
+export function routeFromSection(section: string): Route | null {
+  switch (section) {
+    case "today":
+    case "week":
+    case "apps":
+    case "limits":
+    case "settings":
+      return { name: section };
+    default:
+      return null;
+  }
+}
 
 export interface Navigation {
   route: Route;

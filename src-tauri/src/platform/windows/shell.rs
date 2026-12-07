@@ -16,15 +16,16 @@ use ::windows::Win32::Graphics::Gdi::{
 };
 use ::windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-    IWICImagingFactory, WICBitmapEncoderNoCache,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory, WICBitmapEncoderNoCache,
+    WICBitmapInterpolationModeFant, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
 use ::windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
 use ::windows::Win32::UI::Shell::{
-    ExtractIconExW, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName,
-    SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY,
+    ExtractIconExW, FOLDERID_Downloads, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
+    SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY,
 };
 use ::windows::core::{Error, HSTRING, Result};
 
@@ -87,6 +88,35 @@ pub fn item_display_name(parsing_name: &str) -> Result<String> {
     }
 }
 
+/// The user's Downloads folder (wherever they moved it).
+pub fn downloads_dir() -> Option<std::path::PathBuf> {
+    // SAFETY: the returned string is copied, then freed with the COM allocator.
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string();
+        CoTaskMemFree(Some(raw.0 as *const c_void));
+        path.ok().map(std::path::PathBuf::from)
+    }
+}
+
+/// Opens Explorer with `path` selected (or opens the folder `path`).
+pub fn show_in_explorer(path: &Path) {
+    // `raw_arg` passes the quotes through as written: Explorer wants
+    // `/select,"C:\Some Folder\file.json"`, which normal argument quoting breaks.
+    use std::os::windows::process::CommandExt;
+    let arg = if path.is_dir() {
+        format!("\"{}\"", path.display())
+    } else {
+        format!("/select,\"{}\"", path.display())
+    };
+    if let Err(e) = std::process::Command::new("explorer.exe")
+        .raw_arg(arg)
+        .spawn()
+    {
+        log::warn!("could not open Explorer: {e}");
+    }
+}
+
 /// Copies a bitmap's pixels out as top-down 32-bit BGRA.
 fn bitmap_pixels(hbitmap: HBITMAP) -> Result<Bitmap> {
     // SAFETY: `info` and `bgra` are sized for `width × height` 32-bit pixels,
@@ -132,6 +162,55 @@ fn bitmap_pixels(hbitmap: HBITMAP) -> Result<Bitmap> {
         Ok(Bitmap {
             width: width as u32,
             height: height as u32,
+            bgra,
+        })
+    }
+}
+
+/// Pictures bigger than this many pixels are refused rather than decoded
+/// (a 16000 x 16000 image would need about 1 GB).
+const MAX_DECODE_PIXELS: u64 = 50_000_000;
+
+/// Decodes a picture in any format Windows can read (PNG, JPEG, BMP, GIF,
+/// ICO, TIFF, and WebP or HEIC where their codecs are installed), scaled
+/// down to fit `max_side` pixels if it's bigger. Returns its first frame,
+/// premultiplied like [`item_icon`].
+pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<Bitmap> {
+    // SAFETY: COM calls on objects we create here. `bytes` outlives the
+    // stream, which reads from it, and the buffer is sized for CopyPixels.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let decoder = factory.CreateDecoderFromStream(
+            &stream,
+            std::ptr::null(),
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height)?;
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_DECODE_PIXELS {
+            return Err(Error::from(E_FAIL));
+        }
+        let mut source: IWICBitmapSource =
+            WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame)?;
+        let scale = f64::from(max_side) / f64::from(width.max(height));
+        if scale < 1.0 {
+            // Scaled after premultiplying, so transparent edges don't darken.
+            let to_width = ((f64::from(width) * scale).round() as u32).max(1);
+            let to_height = ((f64::from(height) * scale).round() as u32).max(1);
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&source, to_width, to_height, WICBitmapInterpolationModeFant)?;
+            source = scaler.into();
+            (width, height) = (to_width, to_height);
+        }
+        let mut bgra = vec![0u8; width as usize * height as usize * 4];
+        source.CopyPixels(std::ptr::null(), width * 4, &mut bgra)?;
+        Ok(Bitmap {
+            width,
+            height,
             bgra,
         })
     }

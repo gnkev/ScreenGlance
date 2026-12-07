@@ -59,6 +59,27 @@ pub fn prepare(width: u32, height: u32, mut bgra: Vec<u8>) -> Option<Image> {
     Some(crop(&image, x0, y0, side))
 }
 
+/// Centers a wide or tall picture on a transparent square, so it's never
+/// stretched when shown as an icon.
+pub fn square(image: Image) -> Image {
+    if image.width == image.height {
+        return image;
+    }
+    let side = image.width.max(image.height);
+    let (x0, y0) = ((side - image.width) / 2, (side - image.height) / 2);
+    let mut bgra = vec![0u8; side as usize * side as usize * 4];
+    let row_bytes = image.width as usize * 4;
+    for (y, row) in image.bgra.chunks_exact(row_bytes).enumerate() {
+        let start = ((y0 as usize + y) * side as usize + x0 as usize) * 4;
+        bgra[start..start + row_bytes].copy_from_slice(row);
+    }
+    Image {
+        width: side,
+        height: side,
+        bgra,
+    }
+}
+
 /// `(left, top, right, bottom)` of the visible pixels, right/bottom exclusive.
 fn content_bounds(image: &Image) -> Option<(u32, u32, u32, u32)> {
     let mut bounds: Option<(u32, u32, u32, u32)> = None;
@@ -102,6 +123,21 @@ mod tests {
     fn paint(bgra: &mut [u8], size: u32, x: u32, y: u32, px: [u8; 4]) {
         let i = ((y * size + x) * 4) as usize;
         bgra[i..i + 4].copy_from_slice(&px);
+    }
+
+    #[test]
+    fn wide_pictures_are_centred_on_a_square() {
+        let red = [0, 0, 255, 255];
+        let wide = Image {
+            width: 2,
+            height: 1,
+            bgra: [red, red].concat(),
+        };
+        let out = square(wide);
+        assert_eq!((out.width, out.height), (2, 2));
+        // Row 0 is the picture (y0 = 0 for a 1-px-tall image), row 1 transparent.
+        assert_eq!(&out.bgra[..8], &[red, red].concat()[..]);
+        assert!(out.bgra[8..].iter().all(|&b| b == 0));
     }
 
     #[test]

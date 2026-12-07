@@ -1,6 +1,6 @@
 import { motion } from "motion/react";
 import type { ReactNode } from "react";
-import logo from "../../app-icon.png";
+import { Logo } from "./Logo";
 import { useLive } from "../lib/liveUsage";
 import { type Route, useNavigation } from "../lib/navigation";
 import styles from "./Sidebar.module.css";
@@ -29,6 +29,13 @@ const ITEMS: { route: Route; label: string; icon: ReactNode }[] = [
     label: "Limits",
     icon: <path d="M6 2h12M6 22h12M17 2v4a5 5 0 0 1-10 0V2M7 22v-4a5 5 0 0 1 10 0v4" />,
   },
+  {
+    route: { name: "settings" },
+    label: "Settings",
+    icon: (
+      <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+    ),
+  },
 ];
 
 export function Sidebar() {
@@ -40,7 +47,7 @@ export function Sidebar() {
   return (
     <nav className={styles.sidebar}>
       <div className={styles.brand}>
-        <img src={logo} alt="" width={36} height={36} />
+        <Logo size={36} />
         <span>ScreenGlance</span>
       </div>
       <ul className={styles.items}>

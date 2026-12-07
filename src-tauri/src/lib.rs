@@ -3,8 +3,10 @@
 
 mod alerts;
 mod commands;
+mod control;
 mod dashboard;
 mod db;
+mod export;
 mod identity;
 mod launches;
 mod limits;
@@ -31,8 +33,7 @@ use platform::SystemEvent;
 use platform::windows::WinPlatform;
 use platform::windows::events::{self, EventThread};
 use tracker::day::{DayClock, SystemZone};
-use tracker::ignore::IgnoreRules;
-use tracker::{TrackerConfig, TrackerHandle, TrackerMsg};
+use tracker::{PauseRequest, TrackerConfig, TrackerHandle, TrackerMsg};
 
 /// Current time as Unix seconds (UTC).
 pub(crate) fn unix_now() -> i64 {
@@ -67,6 +68,13 @@ pub fn run() {
         // Registered first: launching a second copy just opens the dashboard.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| dashboard::open(app)))
         .plugin(log_plugin())
+        // "Start with Windows" adds a Run entry for this exe; `--autostart`
+        // marks those launches in the log.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args(["--autostart"])
+                .build(),
+        )
         .setup(|app| setup(app.handle()))
         .register_uri_scheme_protocol(ICON_SCHEME, |_ctx, request| serve_icon(&request))
         .invoke_handler(tauri::generate_handler![
@@ -77,16 +85,27 @@ pub fn run() {
             commands::get_timeline,
             commands::list_apps,
             commands::update_app,
+            commands::set_app_icon,
+            commands::reset_app_icon,
             commands::list_limits,
             commands::upsert_limit,
             commands::delete_limit,
             commands::snooze_limit,
             commands::current_alert,
             commands::get_daily_message,
-            commands::get_widget_config,
-            commands::set_widget_options,
-            commands::hide_widget,
-            commands::open_dashboard,
+            control::get_settings,
+            control::update_settings,
+            control::restart_app,
+            control::quit_app,
+            control::pause_tracking,
+            control::get_widget_config,
+            control::set_widget_options,
+            control::show_widget,
+            control::open_dashboard,
+            control::take_dashboard_section,
+            control::export_data,
+            control::delete_all_data,
+            control::open_folder,
         ])
         .build(context())
         .expect("error while building ScreenGlance");
@@ -104,9 +123,11 @@ pub fn run() {
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let db_path = paths::db_path()?;
+    let at_login = std::env::args().any(|arg| arg == "--autostart");
     log::info!(
-        "ScreenGlance {} starting; data in {}",
+        "ScreenGlance {} starting{}; data in {}",
         env!("CARGO_PKG_VERSION"),
+        if at_login { " with Windows" } else { "" },
         db_path.display()
     );
 
@@ -123,14 +144,14 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     )?;
     let settings = settings::Settings::load(&ui_db);
     let clock = DayClock::new(SystemZone, settings.day_reset);
-    let own_exe = std::env::current_exe()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned());
+    // Before any window exists, so every window starts in the right theme.
+    app.set_theme(settings.theme.to_tauri());
+    control::refresh_autostart(app);
 
     let config = TrackerConfig {
         idle_threshold_sec: settings.idle_timeout_sec,
         clock,
-        ignore: IgnoreRules::new(&settings.ignore_exes, own_exe.as_deref()),
+        ignore: control::ignore_rules(&settings.ignore_exes),
         on_new_apps: identity.notifier(),
         on_usage: Box::new({
             let emitter = app.clone();
@@ -160,6 +181,10 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         }
     }))?;
 
+    // Nothing is recorded until the disclaimer is accepted (onboarding).
+    if settings.accepted_disclaimer.is_none() {
+        tracker.pause(PauseRequest::UntilResumed);
+    }
     app.manage(tracker);
     app.manage(identity);
     app.manage(EventListener(Mutex::new(Some(listener))));
@@ -167,16 +192,21 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     app.manage(commands::Db(Mutex::new(ui_db)));
     app.manage(commands::Clock(clock));
     app.manage(alerts::Alerts::default());
+    app.manage(dashboard::PendingSection::default());
+    let onboarded = settings.onboarded;
+    app.manage(control::CurrentSettings(Mutex::new(settings)));
     tray::create(app)?;
     widget::startup(app);
 
-    if cfg!(debug_assertions) {
+    // First run: the dashboard opens on the welcome screen.
+    if cfg!(debug_assertions) || !onboarded {
         dashboard::open(app);
     }
     Ok(())
 }
 
-fn shutdown(app: &AppHandle) {
+/// Stops tracking and saves everything. Safe to call more than once.
+pub(crate) fn shutdown(app: &AppHandle) {
     // Take the thread out first so the lock is released before waiting on it.
     let listener = app
         .try_state::<EventListener>()
@@ -205,8 +235,14 @@ fn serve_icon(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         .trim_start_matches('/')
         .parse::<u64>()
         .ok()
-        .and_then(|id| Some(paths::icons_dir().ok()?.join(format!("{id}.png"))))
-        .and_then(|path| std::fs::read(path).ok());
+        .and_then(|id| {
+            // The user's own pick wins over the app's icon.
+            let file = format!("{id}.png");
+            let custom = paths::custom_icons_dir().ok()?.join(&file);
+            std::fs::read(custom)
+                .ok()
+                .or_else(|| std::fs::read(paths::icons_dir().ok()?.join(&file)).ok())
+        });
     let response = match icon {
         // The UI adds `?v=<icon version>` to the URL, so a cached copy is
         // never stale and can be kept for good.

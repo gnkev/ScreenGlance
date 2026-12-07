@@ -1,0 +1,166 @@
+/* Two columns of cards on wide windows, one on narrow ones. Each column
+   stacks its own cards, so a tall card never leaves a gap beside it. */
+.board {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.board[data-wide="true"] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+/* Columns stretch to the same height, so the space under the shorter one
+   still takes a dropped card. */
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+  border-radius: var(--radius-card);
+}
+
+.column[data-empty-target] {
+  min-height: 120px;
+  outline: 3px dashed var(--active);
+  outline-offset: -3px;
+}
+
+.slot {
+  position: relative;
+  min-width: 0;
+}
+
+.slot[data-dragged] {
+  opacity: 0.35;
+}
+
+/* Where the dragged card would land: a line in the gap above or below. */
+.slot[data-mark]::after {
+  position: absolute;
+  right: var(--space-4);
+  left: var(--space-4);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--active);
+  content: "";
+  pointer-events: none;
+}
+
+.slot[data-mark="before"]::after {
+  top: calc(var(--space-5) / -2 - 2px);
+}
+
+.slot[data-mark="after"]::after {
+  bottom: calc(var(--space-5) / -2 - 2px);
+}
+
+.handle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+}
+
+.handle svg {
+  fill: currentColor;
+}
+
+.handle:hover,
+.handle:focus-visible {
+  background: var(--track);
+  color: var(--text);
+}
+
+.handle:focus-visible {
+  outline: 2px solid var(--active);
+  outline-offset: 1px;
+}
+
+.handle:active {
+  cursor: grabbing;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  overflow: hidden;
+  padding: var(--space-3) var(--space-4);
+  border-radius: 18px;
+  background: var(--active-soft);
+  font-weight: 800;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--track);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.chip button {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chip button:hover {
+  background: var(--surface);
+  color: var(--danger);
+}
+
+.danger {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 2px solid var(--danger);
+  border-radius: 18px;
+}
+
+.danger > span {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.about {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.about span {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.board code {
+  font-size: 12px;
+  word-break: break-all;
+}

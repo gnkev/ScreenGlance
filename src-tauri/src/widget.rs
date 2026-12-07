@@ -14,7 +14,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
@@ -73,6 +73,40 @@ pub struct Place {
     size: Size,
 }
 
+/// What the widget shows and how OLED care behaves. Only the page uses
+/// these; Rust just stores them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Look {
+    pub show_message: bool,
+    /// Top apps listed on the medium and large sizes (1–5).
+    pub top_apps: u8,
+    /// OLED care on or off; the details below apply while it's on.
+    pub oled: bool,
+    /// Move a few pixels every 5 minutes.
+    pub oled_shift: bool,
+    /// Dim after this long without the mouse over it; 0 = never.
+    pub oled_dim_after_sec: u32,
+    /// Opacity when dimmed, in percent.
+    pub oled_dim_percent: u8,
+    /// Pure-black background in dark mode.
+    pub oled_black: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            show_message: true,
+            top_apps: 3,
+            oled: false,
+            oled_shift: true,
+            oled_dim_after_sec: 120,
+            oled_dim_percent: 40,
+            oled_black: true,
+        }
+    }
+}
+
 /// Saved as JSON in the settings table. `default` fills in anything missing,
 /// so older or hand-edited settings still load.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +114,12 @@ pub struct Place {
 struct Prefs {
     visible: bool,
     mode: Mode,
-    oled: bool,
+    /// `flatten` stores these fields at the top level of the JSON, next to
+    /// the others (so the older `"oled": true` still reads correctly).
+    #[serde(flatten)]
+    look: Look,
+    /// The size last chosen, for monitors it hasn't been placed on yet.
+    size: Size,
     /// The monitor it was last on (Windows' name for it, e.g. `\\.\DISPLAY2`).
     monitor: Option<String>,
     places: HashMap<String, Place>,
@@ -92,7 +131,8 @@ impl Default for Prefs {
             // Shown on first run.
             visible: true,
             mode: Mode::default(),
-            oled: false,
+            look: Look::default(),
+            size: Size::default(),
             monitor: None,
             places: HashMap::new(),
         }
@@ -104,19 +144,63 @@ impl Prefs {
         self.monitor
             .as_ref()
             .and_then(|name| self.places.get(name))
-            .map(|place| place.size)
-            .unwrap_or_default()
+            .map_or(self.size, |place| place.size)
     }
 }
 
-/// What the widget page needs to know about itself.
+/// Everything about the widget the UI shows and edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetConfig {
+    pub visible: bool,
     pub size: Size,
     pub mode: Mode,
-    pub oled: bool,
+    #[serde(flatten)]
+    pub look: Look,
 }
+
+/// A change from the widget's toolbar or settings; `None` leaves it alone.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetOptions {
+    pub size: Option<Size>,
+    pub mode: Option<Mode>,
+    pub show_message: Option<bool>,
+    pub top_apps: Option<u8>,
+    pub oled: Option<bool>,
+    pub oled_shift: Option<bool>,
+    pub oled_dim_after_sec: Option<u32>,
+    pub oled_dim_percent: Option<u8>,
+    pub oled_black: Option<bool>,
+}
+
+impl WidgetOptions {
+    /// Applies the change, keeping numbers in their allowed ranges.
+    fn apply(&self, look: &mut Look) {
+        let set = |target: &mut bool, value: Option<bool>| {
+            if let Some(value) = value {
+                *target = value;
+            }
+        };
+        set(&mut look.show_message, self.show_message);
+        set(&mut look.oled, self.oled);
+        set(&mut look.oled_shift, self.oled_shift);
+        set(&mut look.oled_black, self.oled_black);
+        if let Some(n) = self.top_apps {
+            look.top_apps = n.clamp(1, 5);
+        }
+        if let Some(sec) = self.oled_dim_after_sec {
+            look.oled_dim_after_sec = sec.min(3600);
+        }
+        if let Some(percent) = self.oled_dim_percent {
+            look.oled_dim_percent = percent.clamp(10, 90);
+        }
+    }
+}
+
+/// Sent to every window whenever the widget's options change, so the
+/// widget and the Settings screen stay in step.
+const CONFIG_EVENT: &str = "widget:config";
 
 /// Kept in Tauri's managed state.
 pub struct Widget {
@@ -152,9 +236,10 @@ impl Widget {
     pub fn config(&self) -> WidgetConfig {
         let prefs = lock(&self.prefs);
         WidgetConfig {
+            visible: prefs.visible,
             size: prefs.size(),
             mode: prefs.mode,
-            oled: prefs.oled,
+            look: prefs.look,
         }
     }
 
@@ -215,33 +300,38 @@ fn set_visible(app: &AppHandle, visible: bool) {
     }
     save(app);
     tray::show_widget_checked(app, visible);
+    announce(app);
 }
 
-/// Changes size, mode or OLED care; `None` leaves that option alone.
-pub fn set_options(
-    app: &AppHandle,
-    size: Option<Size>,
-    mode: Option<Mode>,
-    oled: Option<bool>,
-) -> Option<WidgetConfig> {
+/// Tells every window the widget's options changed.
+fn announce(app: &AppHandle) {
+    if let Some(widget) = state(app) {
+        let _ = app.emit(CONFIG_EVENT, widget.config());
+    }
+}
+
+/// Changes the widget's options (see [`WidgetOptions`]).
+pub fn set_options(app: &AppHandle, options: WidgetOptions) -> Option<WidgetConfig> {
     let widget = state(app)?;
     {
         let mut prefs = lock(&widget.prefs);
-        if let Some(size) = size
-            && let Some(name) = prefs.monitor.clone()
-            && let Some(place) = prefs.places.get_mut(&name)
-        {
-            place.size = size;
+        if let Some(size) = options.size {
+            prefs.size = size;
+            if let Some(name) = prefs.monitor.clone()
+                && let Some(place) = prefs.places.get_mut(&name)
+            {
+                place.size = size;
+            }
         }
-        if let Some(mode) = mode {
+        if let Some(mode) = options.mode {
             prefs.mode = mode;
         }
-        if let Some(oled) = oled {
-            prefs.oled = oled;
-        }
+        options.apply(&mut prefs.look);
     }
     save(app);
+    announce(app);
     let config = widget.config();
+    let (size, mode) = (options.size, options.mode);
     if let Some(window) = app.get_webview_window(LABEL) {
         if size.is_some() {
             let (w, h) = config.size.logical();
@@ -473,5 +563,32 @@ mod tests {
         let back: Prefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, prefs);
         assert_eq!(back.size(), Size::Large);
+    }
+
+    #[test]
+    fn older_settings_keep_their_oled_choice() {
+        let prefs: Prefs = serde_json::from_str(r#"{"visible":false,"oled":true}"#).unwrap();
+        assert!(!prefs.visible);
+        assert!(prefs.look.oled);
+        assert_eq!(prefs.look.top_apps, 3);
+        assert_eq!(prefs.look.oled_dim_percent, 40);
+    }
+
+    #[test]
+    fn options_stay_in_range() {
+        let mut look = Look::default();
+        WidgetOptions {
+            top_apps: Some(9),
+            oled_dim_percent: Some(0),
+            oled_dim_after_sec: Some(99_999),
+            show_message: Some(false),
+            ..WidgetOptions::default()
+        }
+        .apply(&mut look);
+        assert_eq!(look.top_apps, 5);
+        assert_eq!(look.oled_dim_percent, 10);
+        assert_eq!(look.oled_dim_after_sec, 3600);
+        assert!(!look.show_message);
+        assert!(look.oled_shift, "untouched options stay as they were");
     }
 }

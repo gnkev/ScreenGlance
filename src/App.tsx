@@ -2,12 +2,16 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./App.module.css";
 import { Sidebar } from "./components/Sidebar";
+import { api, events } from "./lib/api";
 import { reloadLimits, startLimits } from "./lib/limits";
 import { startLiveUsage, useLive } from "./lib/liveUsage";
-import { NavigationContext, type Route, routeKey } from "./lib/navigation";
+import { NavigationContext, type Route, routeFromSection, routeKey } from "./lib/navigation";
+import { useSettings } from "./lib/settings";
+import { Onboarding } from "./onboarding/Onboarding";
 import { AppDetailScreen } from "./screens/AppDetailScreen";
 import { AppsScreen } from "./screens/AppsScreen";
 import { LimitsScreen } from "./screens/LimitsScreen";
+import { SettingsScreen } from "./screens/SettingsScreen";
 import { TodayScreen } from "./screens/TodayScreen";
 import { WeekScreen } from "./screens/WeekScreen";
 
@@ -29,6 +33,20 @@ export default function App() {
     // Sidebar destinations start a fresh history; an app detail stacks on top.
     setHistory((h) => (next.name === "app" ? [...h, next] : [next]));
   }, []);
+
+  // Opened for a section (e.g. Settings from the tray or the widget): once
+  // on load, and whenever asked while open.
+  useEffect(() => {
+    const go = (section: string | null) => {
+      const next = section ? routeFromSection(section) : null;
+      if (next) navigate(next);
+    };
+    api.takeDashboardSection().then(go, () => {});
+    const subscription = events.onDashboardNavigate(go);
+    return () => void subscription.then((unlisten) => unlisten());
+  }, [navigate]);
+
+  const settings = useSettings();
   const back = useCallback(() => setHistory((h) => (h.length > 1 ? h.slice(0, -1) : h)), []);
   const navigation = useMemo(() => ({ route, navigate, back }), [route, navigate, back]);
 
@@ -55,11 +73,13 @@ export default function App() {
               {route.name === "week" && <WeekScreen />}
               {route.name === "apps" && <AppsScreen />}
               {route.name === "limits" && <LimitsScreen />}
+              {route.name === "settings" && <SettingsScreen />}
               {route.name === "app" && <AppDetailScreen appId={route.appId} />}
             </motion.div>
           </AnimatePresence>
         </main>
       </div>
+      {settings && !settings.onboarded && <Onboarding settings={settings} />}
     </NavigationContext.Provider>
   );
 }

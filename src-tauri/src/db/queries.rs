@@ -56,12 +56,18 @@ pub struct AppInfo {
     /// Changes whenever the cached icon does; `None` = no icon, show a monogram.
     pub icon_version: Option<i64>,
     pub hidden: bool,
+    /// The user picked this icon (see [`set_custom_icon`]).
+    pub custom_icon: bool,
 }
 
 /// Columns read by [`app_info_row`], for a query over `apps a`.
 const APP_INFO_COLUMNS: &str = "a.id, a.exe_path, COALESCE(a.custom_name, a.display_name),
      a.display_name, a.custom_name, COALESCE(a.category, 'Other'),
-     CASE WHEN a.icon_path IS NOT NULL THEN COALESCE(a.identity_at, 0) END, a.hidden";
+     COALESCE(a.custom_icon_at, CASE WHEN a.icon_path IS NOT NULL THEN COALESCE(a.identity_at, 0) END),
+     a.hidden, a.custom_icon_at IS NOT NULL";
+
+/// How many columns [`APP_INFO_COLUMNS`] has; a query's own columns follow.
+const APP_INFO_COUNT: usize = 9;
 
 fn app_info_row(row: &Row<'_>) -> rusqlite::Result<AppInfo> {
     let exe_path: String = row.get(1)?;
@@ -75,6 +81,7 @@ fn app_info_row(row: &Row<'_>) -> rusqlite::Result<AppInfo> {
         category: row.get(5)?,
         icon_version: row.get(6)?,
         hidden: row.get(7)?,
+        custom_icon: row.get(8)?,
     })
 }
 
@@ -94,6 +101,28 @@ pub fn app_info(conn: &Connection, app_id: i64) -> rusqlite::Result<Option<AppIn
         app_info_row,
     )
     .optional()
+}
+
+/// Records that the user picked an icon for the app. The version always
+/// moves forward, so the UI never shows a cached older picture. `false` if
+/// there's no such app.
+pub fn set_custom_icon(conn: &Connection, app_id: i64, now: i64) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE apps SET custom_icon_at =
+             MAX(?2, COALESCE(custom_icon_at, 0) + 1, COALESCE(identity_at, 0) + 1)
+         WHERE id = ?1",
+        params![app_id, now],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Goes back to the app's own icon (or a monogram).
+pub fn clear_custom_icon(conn: &Connection, app_id: i64) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE apps SET custom_icon_at = NULL WHERE id = ?1",
+        [app_id],
+    )?;
+    Ok(changed > 0)
 }
 
 /// When the app was first seen (Unix seconds).
@@ -450,9 +479,9 @@ pub fn app_totals(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<V
     let rows = stmt.query_map(params![start, end], |row| {
         Ok(AppTotal {
             app: app_info_row(row)?,
-            active_sec: row.get(8)?,
-            idle_sec: row.get(9)?,
-            launches: row.get(10)?,
+            active_sec: row.get(APP_INFO_COUNT)?,
+            idle_sec: row.get(APP_INFO_COUNT + 1)?,
+            launches: row.get(APP_INFO_COUNT + 2)?,
         })
     })?;
     rows.collect()
@@ -470,6 +499,29 @@ mod tests {
         let b = get_or_create_app(&conn, r"C:\a\Code.exe", 2).unwrap();
         assert_eq!(a, b);
         assert_eq!(app_infos_by_id(&conn).unwrap()[&a].name, "Code");
+    }
+
+    #[test]
+    fn a_custom_icon_wins_until_cleared() {
+        let conn = open_in_memory().unwrap();
+        let id = get_or_create_app(&conn, r"C:\a\Tool.exe", 0).unwrap();
+        // No icon of its own: a monogram.
+        assert_eq!(app_info(&conn, id).unwrap().unwrap().icon_version, None);
+
+        assert!(set_custom_icon(&conn, id, 100).unwrap());
+        let info = app_info(&conn, id).unwrap().unwrap();
+        assert_eq!((info.icon_version, info.custom_icon), (Some(100), true));
+        // Picked again within the same second: still a new version.
+        set_custom_icon(&conn, id, 100).unwrap();
+        assert_eq!(
+            app_info(&conn, id).unwrap().unwrap().icon_version,
+            Some(101)
+        );
+
+        assert!(clear_custom_icon(&conn, id).unwrap());
+        let info = app_info(&conn, id).unwrap().unwrap();
+        assert_eq!((info.icon_version, info.custom_icon), (None, false));
+        assert!(!set_custom_icon(&conn, id + 1, 100).unwrap());
     }
 
     #[test]
