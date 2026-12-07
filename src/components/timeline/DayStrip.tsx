@@ -1,7 +1,7 @@
 import { formatClock, formatDuration, formatHour } from "../../lib/format";
 import type { TimelineBlock, TimelineDay } from "../../types/api";
 import styles from "./Timeline.module.css";
-import type { TooltipBinder, TooltipContent } from "./useTooltip";
+import type { TooltipBinder, TooltipContent, TooltipLine } from "./useTooltip";
 
 interface StripProps {
   day: TimelineDay;
@@ -39,16 +39,19 @@ export function DayStrip({ day, size, nowTs, bind }: StripProps) {
 function blockTooltip(block: TimelineBlock): TooltipContent {
   const subtitle = `${formatClock(block.startTs)} – ${formatClock(block.endTs)}`;
   if (block.kind === "idle") {
-    const app = block.apps[0]?.name;
+    const app = block.apps[0];
     return {
       kind: "idle",
       title: `Idle · ${formatDuration(block.sec)}`,
       subtitle,
-      lines: app ? [`No input while ${app} was open`] : [],
+      lines: app ? [{ text: `No input while ${app.name} was open`, app }] : [],
     };
   }
-  const lines = block.apps.map((app) => `${app.name} · ${formatDuration(app.sec)}`);
-  if (block.moreApps > 0) lines.push(`+ ${block.moreApps} more`);
+  const lines: TooltipLine[] = block.apps.map((app) => ({
+    text: `${app.name} · ${formatDuration(app.sec)}`,
+    app,
+  }));
+  if (block.moreApps > 0) lines.push({ text: `+ ${block.moreApps} more` });
   return { kind: "active", title: `Active · ${formatDuration(block.sec)}`, subtitle, lines };
 }
 

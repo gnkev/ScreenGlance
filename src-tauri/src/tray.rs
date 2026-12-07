@@ -38,7 +38,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         [&open, &separator_1, &pause, &resume, &separator_2, &quit];
     let menu = Menu::with_items(app, &items)?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    // `include_image!` decodes the PNG at compile time and embeds the pixels.
+    // The tray uses just the cat's head, which reads better at 16 px than the
+    // full app icon.
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tauri::include_image!("icons/tray.png"))
         .tooltip("ScreenGlance")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -52,11 +56,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             {
                 dashboard::open(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-    builder.build(app)?;
+        })
+        .build(app)?;
     app.manage(TrayMenu { pause, resume });
     Ok(())
 }

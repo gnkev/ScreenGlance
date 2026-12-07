@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::db::queries::fallback_display_name;
+use crate::db::queries;
+use crate::identity::names;
 use crate::launches::LaunchDetector;
 use crate::platform::{Platform, SystemEvent, exe_file_name};
 use crate::{lock, unix_now};
@@ -36,6 +37,8 @@ pub struct TrackerConfig {
     pub idle_threshold_sec: i64,
     pub clock: DayClock<SystemZone>,
     pub ignore: IgnoreRules,
+    /// Called with the ids of apps seen for the first time.
+    pub on_new_apps: NewAppsListener,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +68,7 @@ pub struct TrackerStatus {
 }
 
 pub type StatusListener = Box<dyn Fn(&TrackerStatus) + Send>;
+pub type NewAppsListener = Box<dyn Fn(Vec<i64>) + Send>;
 
 /// Cheap handle to the tracker thread, kept in Tauri's managed state.
 pub struct TrackerHandle {
@@ -158,6 +162,10 @@ struct Worker<P> {
     status: Arc<Mutex<TrackerStatus>>,
     last_status: Option<TrackerStatus>,
     on_status: StatusListener,
+    on_new_apps: NewAppsListener,
+    /// (exe, display name) of the foreground app, so the name isn't read
+    /// from the database every tick. Cleared on flush to pick up renames.
+    foreground_name: Option<(String, String)>,
 }
 
 impl<P: Platform> Worker<P> {
@@ -184,6 +192,8 @@ impl<P: Platform> Worker<P> {
             status,
             last_status: None,
             on_status,
+            on_new_apps: config.on_new_apps,
+            foreground_name: None,
         }
     }
 
@@ -332,6 +342,11 @@ impl<P: Platform> Worker<P> {
         if let Err(e) = self.writer.flush(&mut self.conn, &open, now) {
             log::error!("could not save usage data (will retry): {e}");
         }
+        let created = self.writer.take_created_apps();
+        if !created.is_empty() {
+            (self.on_new_apps)(created);
+        }
+        self.foreground_name = None;
     }
 
     fn shutdown(&mut self) {
@@ -342,8 +357,9 @@ impl<P: Platform> Worker<P> {
     }
 
     fn publish_status(&mut self) {
+        let foreground = self.sessions.foreground().map(str::to_owned);
         let status = TrackerStatus {
-            foreground: self.sessions.foreground().map(fallback_display_name),
+            foreground: foreground.map(|exe| self.display_name(exe)),
             idle: self.sessions.is_idle(),
             locked: self.locked,
             paused_until: self.paused_until,
@@ -354,5 +370,19 @@ impl<P: Platform> Worker<P> {
         *lock(&self.status) = status.clone();
         (self.on_status)(&status);
         self.last_status = Some(status);
+    }
+
+    fn display_name(&mut self, exe: String) -> String {
+        if let Some((cached_exe, name)) = &self.foreground_name
+            && *cached_exe == exe
+        {
+            return name.clone();
+        }
+        let name = queries::app_name_for_exe(&self.conn, &exe)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| names::from_exe(&exe));
+        self.foreground_name = Some((exe, name.clone()));
+        name
     }
 }

@@ -21,3 +21,10 @@ pub fn logs_dir() -> io::Result<PathBuf> {
 pub fn db_path() -> io::Result<PathBuf> {
     Ok(data_dir()?.join("data.db"))
 }
+
+/// Cached app icons: `icons\<app id>.png`.
+pub fn icons_dir() -> io::Result<PathBuf> {
+    let dir = data_dir()?.join("icons");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}

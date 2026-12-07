@@ -48,7 +48,8 @@ export function YearBars({ days, bind }: { days: TimelineDay[]; bind: TooltipBin
                   kind: "active",
                   title: `Active · ${formatDuration(m.activeSec)}`,
                   subtitle: name,
-                  lines: average > 0 ? [`${formatDuration(average)} a day on average`] : [],
+                  lines:
+                    average > 0 ? [{ text: `${formatDuration(average)} a day on average` }] : [],
                 })}
               />
               <motion.div
@@ -60,7 +61,7 @@ export function YearBars({ days, bind }: { days: TimelineDay[]; bind: TooltipBin
                   kind: "idle",
                   title: `Idle · ${formatDuration(m.idleSec)}`,
                   subtitle: name,
-                  lines: ["Apps open with no keyboard or mouse input"],
+                  lines: [{ text: "Apps open with no keyboard or mouse input" }],
                 })}
               />
             </div>

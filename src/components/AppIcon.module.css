@@ -1,0 +1,18 @@
+.image {
+  flex: none;
+  display: block;
+  object-fit: contain;
+}
+
+/* Squircle-ish: a generous radius relative to the icon size. */
+.monogram {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 30%;
+  color: #2a2740;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  user-select: none;
+}

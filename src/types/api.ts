@@ -16,11 +16,40 @@ export interface TrackerStatus {
   pausedUntil: number | null;
 }
 
-/** Rust: `db::queries::AppTotal` */
-export interface AppTotal {
+/** One of the categories in `lib/categories.ts`. Rust: `identity::categories::ALL` */
+export type Category =
+  "Games" | "Coding" | "Social" | "Browsing" | "Entertainment" | "Productivity" | "Other";
+
+/** What `<AppIcon>` needs to draw an app. */
+export interface AppIconSource {
   appId: number;
-  exePath: string;
   name: string;
+  /** Exe file name, e.g. `Code.exe`; picks the monogram colour. */
+  exeName: string;
+  /** Changes whenever the cached icon does; `null` = no icon, show a monogram. */
+  iconVersion: number | null;
+}
+
+/** Rust: `db::queries::AppInfo` (command `list_apps`) */
+export interface AppInfo extends AppIconSource {
+  exePath: string;
+  /** Resolved automatically (game library, Store, version info or file name). */
+  displayName: string;
+  /** The user's rename; `name` is this when set, else `displayName`. */
+  customName: string | null;
+  category: Category;
+  hidden: boolean;
+}
+
+/** Fields of `update_app`. Omitted = unchanged; `""` = back to automatic. */
+export interface AppEdit {
+  customName?: string;
+  category?: Category | "";
+  hidden?: boolean;
+}
+
+/** Rust: `db::queries::AppTotal` */
+export interface AppTotal extends AppInfo {
   activeSec: number;
   idleSec: number;
   launches: number;
@@ -39,9 +68,7 @@ export interface DebugTodayTotals {
 export type BlockKind = "active" | "idle";
 
 /** Rust: `timeline::BlockApp` */
-export interface BlockApp {
-  appId: number;
-  name: string;
+export interface BlockApp extends AppIconSource {
   sec: number;
 }
 

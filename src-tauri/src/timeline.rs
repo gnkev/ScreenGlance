@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use serde::Serialize;
 
+use crate::db::queries::AppInfo;
+
 /// Active sessions closer together than this merge into one block, so a
 /// day shows a handful of readable blocks instead of hundreds of slivers.
 pub const MERGE_GAP_SEC: i64 = 120;
@@ -43,6 +45,8 @@ pub enum BlockKind {
 pub struct BlockApp {
     pub app_id: i64,
     pub name: String,
+    pub exe_name: String,
+    pub icon_version: Option<i64>,
     pub sec: i64,
 }
 
@@ -74,7 +78,7 @@ pub fn build_days(
     days: &[DayWindow],
     active: &[Span],
     idle: &[Span],
-    names: &HashMap<i64, String>,
+    apps: &HashMap<i64, AppInfo>,
     with_blocks: bool,
 ) -> Vec<TimelineDay> {
     days.iter()
@@ -88,7 +92,7 @@ pub fn build_days(
                 active_sec: total(&active),
                 idle_sec: total(&idle),
                 blocks: if with_blocks {
-                    build_blocks(&active, &idle, names)
+                    build_blocks(&active, &idle, apps)
                 } else {
                     Vec::new()
                 },
@@ -129,7 +133,7 @@ struct Draft {
 fn build_blocks(
     active: &[Span],
     idle: &[Span],
-    names: &HashMap<i64, String>,
+    apps: &HashMap<i64, AppInfo>,
 ) -> Vec<TimelineBlock> {
     let mut spans: Vec<(BlockKind, Span)> = active
         .iter()
@@ -157,20 +161,22 @@ fn build_blocks(
         });
     }
 
-    drafts.into_iter().map(|d| finish_block(d, names)).collect()
+    drafts.into_iter().map(|d| finish_block(d, apps)).collect()
 }
 
-fn finish_block(draft: Draft, names: &HashMap<i64, String>) -> TimelineBlock {
+fn finish_block(draft: Draft, apps: &HashMap<i64, AppInfo>) -> TimelineBlock {
     let mut apps: Vec<BlockApp> = draft
         .per_app
         .into_iter()
-        .map(|(app_id, sec)| BlockApp {
-            app_id,
-            name: names
-                .get(&app_id)
-                .cloned()
-                .unwrap_or_else(|| format!("App {app_id}")),
-            sec,
+        .map(|(app_id, sec)| {
+            let app = apps.get(&app_id);
+            BlockApp {
+                app_id,
+                name: app.map_or_else(|| format!("App {app_id}"), |a| a.name.clone()),
+                exe_name: app.map(|a| a.exe_name.clone()).unwrap_or_default(),
+                icon_version: app.and_then(|a| a.icon_version),
+                sec,
+            }
         })
         .collect();
     apps.sort_by(|a, b| b.sec.cmp(&a.sec).then(a.app_id.cmp(&b.app_id)));
@@ -210,13 +216,34 @@ mod tests {
         }
     }
 
-    fn names() -> HashMap<i64, String> {
-        HashMap::from([
-            (1, "Code".into()),
-            (2, "Chrome".into()),
-            (3, "Discord".into()),
-            (4, "Steam".into()),
-        ])
+    fn names() -> HashMap<i64, AppInfo> {
+        [(1, "Code"), (2, "Chrome"), (3, "Discord"), (4, "Steam")]
+            .into_iter()
+            .map(|(id, name)| {
+                let info = AppInfo {
+                    app_id: id,
+                    exe_path: format!(r"C:\{name}.exe"),
+                    exe_name: format!("{name}.exe"),
+                    name: name.into(),
+                    display_name: name.into(),
+                    custom_name: None,
+                    category: "Other".into(),
+                    icon_version: None,
+                    hidden: false,
+                };
+                (id, info)
+            })
+            .collect()
+    }
+
+    fn app(app_id: i64, name: &str, sec: i64) -> BlockApp {
+        BlockApp {
+            app_id,
+            name: name.into(),
+            exe_name: format!("{name}.exe"),
+            icon_version: None,
+            sec,
+        }
     }
 
     fn one_day(active: &[Span], idle: &[Span]) -> TimelineDay {
@@ -240,22 +267,8 @@ mod tests {
         assert_eq!(shape(&day), vec![(BlockKind::Active, 0, 1200)]);
         let block = &day.blocks[0];
         assert_eq!(block.sec, 1140);
-        assert_eq!(
-            block.apps[0],
-            BlockApp {
-                app_id: 1,
-                name: "Code".into(),
-                sec: 900
-            }
-        );
-        assert_eq!(
-            block.apps[1],
-            BlockApp {
-                app_id: 2,
-                name: "Chrome".into(),
-                sec: 240
-            }
-        );
+        assert_eq!(block.apps[0], app(1, "Code", 900));
+        assert_eq!(block.apps[1], app(2, "Chrome", 240));
         assert_eq!(day.active_sec, 1140);
     }
 

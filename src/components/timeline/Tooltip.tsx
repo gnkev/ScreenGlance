@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
 import type { RefObject } from "react";
+import { AppIcon } from "../AppIcon";
 import styles from "./Tooltip.module.css";
 import { type TooltipState, tooltipTransform } from "./useTooltip";
 
@@ -30,8 +31,11 @@ export function Tooltip({ state, nodeRef }: Props) {
               <div className={styles.subtitle}>{state.content.subtitle}</div>
               {state.content.lines.length > 0 && (
                 <ul className={styles.lines}>
-                  {state.content.lines.map((line) => (
-                    <li key={line}>{line}</li>
+                  {state.content.lines.map((line, i) => (
+                    <li key={`${i}-${line.text}`} className={styles.line}>
+                      {line.app && <AppIcon app={line.app} size={16} />}
+                      <span>{line.text}</span>
+                    </li>
                   ))}
                 </ul>
               )}
