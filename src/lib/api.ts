@@ -5,6 +5,7 @@ import type {
   AppDetail,
   AppEdit,
   AppInfo,
+  DailyMessage,
   HourBucket,
   LimitAlert,
   LimitInfo,
@@ -13,6 +14,8 @@ import type {
   TimelineDay,
   TodaySummary,
   UsageTick,
+  WidgetConfig,
+  WidgetOptions,
 } from "../types/api";
 
 /** Typed wrappers around the Rust commands. Argument names are camelCase here
@@ -37,6 +40,14 @@ export const api = {
     invoke<void>("snooze_limit", { limitId, minutes }),
   /** The alert this toast/popup window should show. */
   currentAlert: () => invoke<LimitAlert | null>("current_alert"),
+  /** Greeting and message for this part of the day. */
+  getDailyMessage: () => invoke<DailyMessage>("get_daily_message"),
+  getWidgetConfig: () => invoke<WidgetConfig>("get_widget_config"),
+  /** Resolves to the widget's config after the change. */
+  setWidgetOptions: (options: WidgetOptions) =>
+    invoke<WidgetConfig>("set_widget_options", { ...options }),
+  hideWidget: () => invoke<void>("hide_widget"),
+  openDashboard: () => invoke<void>("open_dashboard"),
 };
 
 /** Events pushed by Rust (SPEC §8). Each returns a function that unsubscribes. */

@@ -32,8 +32,9 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTI
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindow, ShowWindowAsync, WS_CAPTION,
-    WS_EX_TOOLWINDOW,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_MINIMIZE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongW, SetWindowPos, ShowWindow,
+    ShowWindowAsync, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 use ::windows::core::{BOOL, PWSTR};
 
@@ -231,6 +232,42 @@ pub fn foreground_center() -> Option<(i32, i32)> {
 pub fn show_without_focus(hwnd: HWND) {
     // SAFETY: a window handle owned by this process.
     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+}
+
+/// Puts a window below every other window (just above the desktop),
+/// without activating it.
+pub fn send_to_back(hwnd: HWND) {
+    set_z_order(hwnd, HWND_BOTTOM);
+}
+
+/// Makes a window "topmost" (above all normal windows, brought up right
+/// away) or a normal window again, without activating it.
+pub fn keep_on_top(hwnd: HWND, on: bool) {
+    set_z_order(hwnd, if on { HWND_TOPMOST } else { HWND_NOTOPMOST });
+}
+
+fn set_z_order(hwnd: HWND, after: HWND) {
+    // SAFETY: a window handle owned by this process.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// Makes a window a "tool window", which keeps it out of Alt+Tab.
+pub fn hide_from_alt_tab(hwnd: HWND) {
+    // SAFETY: a window handle owned by this process; only adds one style bit.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW.0 as i32);
+    }
 }
 
 fn is_frame_host(exe: &str) -> bool {

@@ -290,6 +290,15 @@ pub fn get_setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<Stri
     .optional()
 }
 
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
 /// Rows of one kind starting in `[start, end)`, ordered by start.
 pub fn spans_in_range(
     conn: &Connection,

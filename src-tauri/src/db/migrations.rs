@@ -11,6 +11,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("schema_v2.sql")),
     (3, include_str!("schema_v3.sql")),
     (4, include_str!("schema_v4.sql")),
+    (5, include_str!("schema_v5.sql")),
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -66,6 +67,7 @@ mod tests {
                 "limit_events",
                 "limit_extensions",
                 "limits",
+                "message_history",
                 "schema_migrations",
                 "sessions",
                 "settings"

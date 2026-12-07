@@ -121,6 +121,8 @@ pub struct TrackerHandle {
     tx: Sender<TrackerMsg>,
     thread: Mutex<Option<JoinHandle<()>>>,
     status: Arc<Mutex<TrackerStatus>>,
+    /// Open windows that want live `usage:tick` events ("dashboard", "widget").
+    live: Mutex<HashSet<&'static str>>,
 }
 
 impl TrackerHandle {
@@ -132,8 +134,15 @@ impl TrackerHandle {
         let _ = self.tx.send(TrackerMsg::Pause(request));
     }
 
-    pub fn set_live(&self, on: bool) {
-        let _ = self.tx.send(TrackerMsg::Live(on));
+    /// Live ticks run while at least one window (`source`) wants them.
+    pub fn set_live(&self, source: &'static str, on: bool) {
+        let mut live = lock(&self.live);
+        if on {
+            live.insert(source);
+        } else {
+            live.remove(source);
+        }
+        let _ = self.tx.send(TrackerMsg::Live(!live.is_empty()));
     }
 
     pub fn limits_changed(&self) {
@@ -183,6 +192,7 @@ pub fn spawn<P: Platform + Send + 'static>(
         tx,
         thread: Mutex::new(Some(thread)),
         status,
+        live: Mutex::default(),
     })
 }
 

@@ -21,12 +21,14 @@ use crate::db::limits as limit_db;
 use crate::db::queries::{self, AppEdit, AppInfo, AppTotal};
 use crate::identity::categories;
 use crate::limits::{EVERY_DAY, Limit, LimitAlert, Scope};
+use crate::messages::{self, DailyMessage, Slot};
 use crate::summary::{self, CategorySec, DaySummary, HourBucket};
 use crate::timeline::{self, DayWindow, Span, TimelineDay};
 use crate::tracker::day::{DayClock, SystemZone};
 use crate::tracker::session::RecordKind;
 use crate::tracker::{TrackerHandle, TrackerStatus};
-use crate::{lock, unix_now};
+use crate::widget::{self, Mode, Size, Widget, WidgetConfig};
+use crate::{dashboard, lock, unix_now};
 
 /// The UI's own database connection (the tracker has a separate one).
 pub struct Db(pub Mutex<Connection>);
@@ -550,6 +552,54 @@ fn day_windows(
 
 fn parse_day(value: &str) -> Result<NaiveDate, String> {
     NaiveDate::parse_from_str(value, DAY_FORMAT).map_err(|e| format!("bad date '{value}': {e}"))
+}
+
+/// The greeting and message for this part of the day (picked once, then
+/// the same until the part of the day changes).
+#[tauri::command(async)]
+pub fn get_daily_message(
+    tracker: State<'_, TrackerHandle>,
+    db: State<'_, Db>,
+    clock: State<'_, Clock>,
+) -> Result<DailyMessage, String> {
+    tracker.flush(FLUSH_WAIT);
+    let now = unix_now();
+    let conn = lock(&db.0);
+    messages::daily(
+        &conn,
+        clock.0.day_of(now),
+        Slot::now(),
+        || messages::build_stats(&conn, &clock.0, now),
+        now,
+    )
+    .map_err(db_error)
+}
+
+#[tauri::command]
+pub fn get_widget_config(widget: State<'_, Widget>) -> WidgetConfig {
+    widget.config()
+}
+
+/// Changes the widget's size, mode or OLED care; leave out what stays.
+#[tauri::command(async)]
+pub fn set_widget_options(
+    app: AppHandle,
+    size: Option<Size>,
+    mode: Option<Mode>,
+    oled: Option<bool>,
+) -> Result<WidgetConfig, String> {
+    widget::set_options(&app, size, mode, oled).ok_or_else(|| "widget not ready".into())
+}
+
+/// Runs off the UI thread: the widget is destroyed while it waits for the answer.
+#[tauri::command(async)]
+pub fn hide_widget(app: AppHandle) {
+    widget::hide(&app);
+}
+
+#[tauri::command]
+pub fn open_dashboard(app: AppHandle) {
+    dashboard::open(&app);
 }
 
 fn db_error(e: rusqlite::Error) -> String {
