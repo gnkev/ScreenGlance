@@ -88,6 +88,11 @@ impl<Z: LocalZone> DayClock<Z> {
         }
     }
 
+    /// When each day starts (e.g. 04:00).
+    pub fn reset(&self) -> NaiveTime {
+        self.reset
+    }
+
     pub fn zone(&self) -> &Z {
         &self.zone
     }

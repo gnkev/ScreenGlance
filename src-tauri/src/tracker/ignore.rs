@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use crate::platform::exe_file_name;
 
-/// Shell surfaces that take focus but aren't apps. Users can replace this list
-/// through the `ignore_exes` setting (Settings screen in Phase 6).
+/// Shell surfaces that take focus but aren't apps. Always ignored; the
+/// `ignore_exes` setting adds apps the user chose not to track.
 pub const DEFAULT_IGNORED_EXES: &[&str] = &[
     "LockApp.exe",
     "LogonUI.exe",
@@ -46,6 +46,16 @@ impl IgnoreRules {
                 .collect(),
             own_exe: own_exe.map(str::to_lowercase),
         }
+    }
+
+    /// The built-in shell surfaces plus the user's own list.
+    pub fn with_defaults<S: AsRef<str>>(user_exes: &[S], own_exe: Option<&str>) -> Self {
+        let names: Vec<&str> = DEFAULT_IGNORED_EXES
+            .iter()
+            .copied()
+            .chain(user_exes.iter().map(AsRef::as_ref))
+            .collect();
+        Self::new(&names, own_exe)
     }
 
     pub fn ignores_exe(&self, exe_path: &str) -> bool {

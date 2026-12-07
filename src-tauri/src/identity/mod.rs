@@ -39,6 +39,28 @@ const ICON_SIZE: i32 = 256;
 /// Re-read the game libraries before resolving new apps if older than this.
 const LIBRARY_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
+/// Turns a picture the user picked (any format Windows can read) into an
+/// icon PNG at `path`: scaled to fit 256 px, empty margins trimmed, and
+/// centred on a square. Needs a [`ComApartment`] on this thread.
+pub fn save_custom_icon(bytes: &[u8], path: &Path) -> Result<(), String> {
+    let bitmap = shell::decode_image(bytes, ICON_SIZE as u32).map_err(|e| {
+        log::info!("couldn't read a picture picked as an icon: {e}");
+        "Couldn't read that picture. Try a PNG, JPG, ICO or BMP file.".to_owned()
+    })?;
+    let image = image::prepare(bitmap.width, bitmap.height, bitmap.bgra)
+        .ok_or("That picture is empty (fully transparent).")?;
+    let image = image::square(image);
+    let temp = path.with_extension("png.tmp");
+    shell::save_png(&temp, image.width, image.height, &image.bgra)
+        .map_err(|e| e.to_string())
+        .and_then(|()| std::fs::rename(&temp, path).map_err(|e| e.to_string()))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            log::error!("couldn't save a custom icon: {e}");
+            format!("Couldn't save the icon: {e}")
+        })
+}
+
 /// Where a display name came from, as stored in `apps.name_source`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameSource {
@@ -314,5 +336,36 @@ impl Worker {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Goes through Windows' real codecs: a wide picture becomes a square
+    /// icon of at most 256 px, and junk bytes are refused politely.
+    #[test]
+    fn a_picked_picture_becomes_a_square_icon() {
+        let _com = ComApartment::init().unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("screenglance-icon-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (width, height) = (600, 300);
+        let pixels: Vec<u8> = [40, 120, 220, 255].repeat(width * height);
+        let source = dir.join("wide.png");
+        shell::save_png(&source, width as u32, height as u32, &pixels).unwrap();
+
+        let icon = dir.join("icon.png");
+        save_custom_icon(&std::fs::read(&source).unwrap(), &icon).unwrap();
+        let saved = shell::decode_image(&std::fs::read(&icon).unwrap(), 1024).unwrap();
+        assert_eq!((saved.width, saved.height), (256, 256));
+        // The top rows are padding, the middle is the picture.
+        assert_eq!(saved.bgra[3], 0);
+        let middle = (128 * 256 + 128) * 4;
+        assert_eq!(&saved.bgra[middle..middle + 4], &[40, 120, 220, 255]);
+
+        assert!(save_custom_icon(b"not a picture", &icon).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -19,22 +19,22 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use crate::alerts::Alerts;
 use crate::db::limits as limit_db;
 use crate::db::queries::{self, AppEdit, AppInfo, AppTotal};
-use crate::identity::categories;
+use crate::identity::{self, categories};
 use crate::limits::{EVERY_DAY, Limit, LimitAlert, Scope};
 use crate::messages::{self, DailyMessage, Slot};
+use crate::platform::windows::shell::ComApartment;
 use crate::summary::{self, CategorySec, DaySummary, HourBucket};
 use crate::timeline::{self, DayWindow, Span, TimelineDay};
 use crate::tracker::day::{DayClock, SystemZone};
 use crate::tracker::session::RecordKind;
 use crate::tracker::{TrackerHandle, TrackerStatus};
-use crate::widget::{self, Mode, Size, Widget, WidgetConfig};
-use crate::{dashboard, lock, unix_now};
+use crate::{lock, paths, unix_now};
 
 /// The UI's own database connection (the tracker has a separate one).
 pub struct Db(pub Mutex<Connection>);
 pub struct Clock(pub DayClock<SystemZone>);
 
-const FLUSH_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const FLUSH_WAIT: Duration = Duration::from_secs(2);
 const MAX_RANGE_DAYS: i64 = 400;
 const DAY_FORMAT: &str = "%Y-%m-%d";
 const MAX_NAME_CHARS: usize = 80;
@@ -42,6 +42,10 @@ const MAX_NAME_CHARS: usize = 80;
 const MAX_LIMIT_MINUTES: i64 = 24 * 60;
 /// Most time "Add time" can add at once.
 const MAX_EXTRA_MINUTES: i64 = 4 * 60;
+/// Most bytes accepted for a picture picked as an app icon.
+const MAX_ICON_BYTES: usize = 20 * 1024 * 1024;
+/// Tells every window about a new or changed app (name, icon).
+const APP_EVENT: &str = "app:new";
 /// Tells every window that limits or their added time changed.
 const LIMITS_CHANGED: &str = "limits:changed";
 
@@ -289,6 +293,77 @@ pub fn update_app(
         Ok(false) => Err(format!("no app with id {app_id}")),
         Err(e) => Err(db_error(e)),
     }
+}
+
+/// Sets an app's icon to a picture the user picked. The request body is the
+/// picture file itself (sent as raw bytes, not JSON, so big pictures stay
+/// quick); the `app-id` header says which app.
+#[tauri::command(async)]
+pub fn set_app_icon(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+    db: State<'_, Db>,
+) -> Result<AppInfo, String> {
+    let app_id: i64 = request
+        .headers()
+        .get("app-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or("missing app id")?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected the picture's bytes".into());
+    };
+    if bytes.len() > MAX_ICON_BYTES {
+        return Err("That picture is too big (over 20 MB).".into());
+    }
+    if queries::app_info(&lock(&db.0), app_id)
+        .map_err(db_error)?
+        .is_none()
+    {
+        return Err(format!("no app with id {app_id}"));
+    }
+    // Decoding and saving use Windows' image codecs (COM). If this thread
+    // already has COM in another mode, that works too.
+    let _com = ComApartment::init().ok();
+    let file = paths::custom_icons_dir()
+        .map_err(|e| e.to_string())?
+        .join(format!("{app_id}.png"));
+    identity::save_custom_icon(bytes, &file)?;
+    log::info!("custom icon set for app {app_id}");
+    changed_app(&app, &db, app_id, |conn| {
+        queries::set_custom_icon(conn, app_id, unix_now())
+    })
+}
+
+/// Goes back to the app's own icon, or its monogram if it has none.
+#[tauri::command(async)]
+pub fn reset_app_icon(app: AppHandle, app_id: i64, db: State<'_, Db>) -> Result<AppInfo, String> {
+    if let Ok(dir) = paths::custom_icons_dir() {
+        let _ = std::fs::remove_file(dir.join(format!("{app_id}.png")));
+    }
+    log::info!("custom icon removed for app {app_id}");
+    changed_app(&app, &db, app_id, |conn| {
+        queries::clear_custom_icon(conn, app_id)
+    })
+}
+
+/// Applies `change` to an app, then sends every window its new info.
+fn changed_app(
+    app: &AppHandle,
+    db: &Db,
+    app_id: i64,
+    change: impl FnOnce(&Connection) -> rusqlite::Result<bool>,
+) -> Result<AppInfo, String> {
+    let info = {
+        let conn = lock(&db.0);
+        if !change(&conn).map_err(db_error)? {
+            return Err(format!("no app with id {app_id}"));
+        }
+        queries::app_info(&conn, app_id).map_err(db_error)?
+    }
+    .ok_or_else(|| format!("no app with id {app_id}"))?;
+    let _ = app.emit(APP_EVENT, &info);
+    Ok(info)
 }
 
 /// Active and idle spans of apps that aren't hidden, with app categories.
@@ -575,34 +650,7 @@ pub fn get_daily_message(
     .map_err(db_error)
 }
 
-#[tauri::command]
-pub fn get_widget_config(widget: State<'_, Widget>) -> WidgetConfig {
-    widget.config()
-}
-
-/// Changes the widget's size, mode or OLED care; leave out what stays.
-#[tauri::command(async)]
-pub fn set_widget_options(
-    app: AppHandle,
-    size: Option<Size>,
-    mode: Option<Mode>,
-    oled: Option<bool>,
-) -> Result<WidgetConfig, String> {
-    widget::set_options(&app, size, mode, oled).ok_or_else(|| "widget not ready".into())
-}
-
-/// Runs off the UI thread: the widget is destroyed while it waits for the answer.
-#[tauri::command(async)]
-pub fn hide_widget(app: AppHandle) {
-    widget::hide(&app);
-}
-
-#[tauri::command]
-pub fn open_dashboard(app: AppHandle) {
-    dashboard::open(&app);
-}
-
-fn db_error(e: rusqlite::Error) -> String {
+pub(crate) fn db_error(e: rusqlite::Error) -> String {
     log::error!("database error: {e}");
     e.to_string()
 }

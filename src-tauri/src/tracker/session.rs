@@ -95,6 +95,11 @@ impl<B: DayBoundaries> SessionTracker<B> {
         }
     }
 
+    /// Changes the idle timeout from the next observation on.
+    pub fn set_idle_threshold(&mut self, seconds: i64) {
+        self.idle_threshold = seconds;
+    }
+
     /// The regular 1-second observation.
     pub fn tick(&mut self, now: i64, obs: Observation<'_>) {
         self.advance(now);

@@ -1,10 +1,14 @@
 .form {
   display: grid;
+  /* minmax(0, ...) lets the column shrink below its widest content (a select
+     with long app names), so nothing pushes past the card's edge. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
 }
 
 .field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   color: var(--text-muted);
   font-size: 13px;
@@ -13,6 +17,7 @@
 
 .field input,
 .field select {
+  min-width: 0;
   height: 40px;
   padding: 0 var(--space-3);
   border: 2px solid var(--track);
@@ -129,7 +134,7 @@
 
 .pair {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-3);
 }
 
@@ -216,4 +221,74 @@
 
 .error {
   color: var(--danger);
+}
+
+.segmented[data-disabled="true"] {
+  opacity: 0.5;
+}
+
+.segment:disabled {
+  cursor: default;
+}
+
+.note {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Options that belong to the toggle above them. */
+.indent {
+  display: grid;
+  gap: var(--space-4);
+  padding-left: var(--space-4);
+  border-left: 3px solid var(--track);
+}
+
+.field select:disabled {
+  opacity: 0.5;
+}
+
+/* The widget's own settings panel: tighter, smaller text. */
+.form[data-compact="true"] {
+  gap: var(--space-3);
+  font-size: 13px;
+}
+
+.form[data-compact="true"] .indent {
+  gap: var(--space-3);
+  padding-left: var(--space-3);
+}
+
+.form[data-compact="true"] .segment {
+  height: 28px;
+  font-size: 12px;
+}
+
+.form[data-compact="true"] .field select {
+  height: 32px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.form[data-compact="true"] .switch {
+  width: 36px;
+  height: 22px;
+}
+
+.form[data-compact="true"] .switch::after {
+  width: 16px;
+  height: 16px;
+}
+
+.form[data-compact="true"] .toggle input:checked + .switch::after {
+  transform: translateX(14px);
+}
+
+/* An app's icon with its buttons (app settings). */
+.iconRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
 }

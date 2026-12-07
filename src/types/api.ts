@@ -39,6 +39,8 @@ export interface AppInfo extends AppIconSource {
   customName: string | null;
   category: Category;
   hidden: boolean;
+  /** The icon is a picture the user picked (`set_app_icon`). */
+  customIcon: boolean;
 }
 
 /** Fields of `update_app`. Omitted = unchanged; `""` = back to automatic. */
@@ -241,13 +243,58 @@ export type WidgetSize = "small" | "medium" | "large";
 /** Pinned to the desktop (behind other windows) or always on top. */
 export type WidgetMode = "desktop" | "top";
 
-/** Rust: `widget::WidgetConfig` */
+/** Rust: `widget::WidgetConfig` (`widget:config` event) */
 export interface WidgetConfig {
+  visible: boolean;
   size: WidgetSize;
   mode: WidgetMode;
-  /** OLED care: drift a few px, dim when not hovered, pure black in dark theme. */
+  showMessage: boolean;
+  /** Top apps on the medium and large sizes, 1–5. */
+  topApps: number;
+  /** OLED care on/off; the options below apply while it's on. */
   oled: boolean;
+  /** Move a few px every 5 minutes. */
+  oledShift: boolean;
+  /** Dim after this long without the mouse over it; 0 = never. */
+  oledDimAfterSec: number;
+  /** Opacity when dimmed, in percent. */
+  oledDimPercent: number;
+  /** Pure-black background in dark mode. */
+  oledBlack: boolean;
 }
 
 /** For `set_widget_options`: leave out what stays the same. */
-export type WidgetOptions = Partial<WidgetConfig>;
+export type WidgetOptions = Partial<Omit<WidgetConfig, "visible">>;
+
+export type Theme = "system" | "light" | "dark";
+
+/** Rust: `control::SettingsView` (`settings:changed` event) */
+export interface AppSettings {
+  idleTimeoutSec: number;
+  /** "HH:MM" */
+  dayReset: string;
+  /** Apps not tracked, by exe name (on top of Windows' own shell parts). */
+  ignoreExes: string[];
+  theme: Theme;
+  startWithWindows: boolean;
+  disclaimerAccepted: boolean;
+  onboarded: boolean;
+  /** The day reset changed and applies after a restart. */
+  restartNeeded: boolean;
+  version: string;
+  dataDir: string;
+}
+
+/** For `update_settings`: leave out what stays the same. */
+export interface SettingsPatch {
+  idleTimeoutSec?: number;
+  dayReset?: string;
+  ignoreExes?: string[];
+  theme?: Theme;
+  startWithWindows?: boolean;
+  acceptDisclaimer?: boolean;
+  onboarded?: boolean;
+}
+
+/** As in the tray menu. */
+export type PauseKind = "15m" | "1h" | "tomorrow" | "resume";
