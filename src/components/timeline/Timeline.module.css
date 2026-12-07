@@ -1,0 +1,252 @@
+.card {
+  padding: var(--space-5);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+/* Range tabs: a pill track with a highlight that springs between tabs. */
+.tabs {
+  display: inline-flex;
+  padding: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--track);
+}
+
+.tab {
+  position: relative;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tab[data-active="true"] {
+  color: var(--text);
+}
+
+.tabHighlight {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
+}
+
+.tabLabel {
+  position: relative;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.navButton {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--track);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.navButton:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.title {
+  min-width: 190px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.todayButton {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--active-soft);
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  margin-bottom: var(--space-4);
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--space-2);
+  border-radius: 50%;
+  background: var(--active);
+}
+
+.dot[data-kind="idle"] {
+  background: var(--idle);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.placeholder {
+  height: 64px;
+  border-radius: 16px;
+  background: var(--track);
+}
+
+/* A day strip: blocks are positioned by time within the track. */
+.strip {
+  position: relative;
+  overflow: hidden;
+  background: var(--track);
+}
+
+.strip[data-size="large"] {
+  height: 56px;
+  border-radius: 16px;
+}
+
+.strip[data-size="small"] {
+  height: 16px;
+  border-radius: var(--radius-pill);
+}
+
+.rows[data-compact="true"] .strip[data-size="small"] {
+  height: 12px;
+}
+
+.block {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  border-radius: 4px;
+  background: var(--active);
+  transition: filter 120ms ease;
+}
+
+.block[data-kind="idle"] {
+  background: var(--idle);
+}
+
+.block:hover {
+  filter: brightness(1.12) saturate(1.1);
+}
+
+.now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.axis {
+  position: relative;
+  height: 20px;
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.tick {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.tick[data-edge="start"] {
+  transform: none;
+}
+
+.tick[data-edge="end"] {
+  transform: translateX(-100%);
+}
+
+/* Week, month and year rows: label | strip or bar | total. */
+.rows {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.rows[data-compact="true"] {
+  gap: 6px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 64px 1fr 150px;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.rowLabel {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.rowLabel[data-today="true"] {
+  color: var(--text);
+}
+
+.rowTotal {
+  font-size: 13px;
+  font-weight: 700;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.idleText {
+  color: var(--idle-text);
+  font-weight: 600;
+}
+
+.bar {
+  display: flex;
+  height: 16px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--track);
+}
+
+.barSegment {
+  height: 100%;
+  background: var(--active);
+}
+
+.barSegment[data-kind="idle"] {
+  background: var(--idle);
+}

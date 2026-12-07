@@ -1,0 +1,73 @@
+/*
+ * Design tokens (SPEC §9). Components use these variables, never raw values,
+ * so light/dark (and later OLED) themes are just different variable values.
+ * WebView2 reports the Windows app theme through prefers-color-scheme.
+ */
+:root {
+  color-scheme: light dark;
+
+  /* Nunito gets bundled locally in Phase 3; until then the Segoe fallback is used. */
+  --font-sans: "Nunito", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  --radius-card: 24px;
+  --radius-icon: 16px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --bg: #f4f2fb;
+  --surface: #ffffff;
+  --text: #2a2740;
+  --text-muted: #77728f;
+  --track: #ebe8f5;
+  --shadow-card: 0 8px 28px rgb(70 60 120 / 0.12);
+  --shadow-pop: 0 12px 32px rgb(40 30 90 / 0.22);
+
+  /* Timeline: active use (purple) vs idle (orange, distinct from the limit amber). */
+  --active: #8b7cf6;
+  --active-soft: #e4dffd;
+  --idle: #ff9447;
+  --idle-text: #e0701f;
+
+  /* Limit bar states: green → amber (≥70%) → coral (≥90%). */
+  --ok: #5fcf95;
+  --warn: #f5b74a;
+  --danger: #f07a6a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15141c;
+    --surface: #211f2b;
+    --text: #f1eff8;
+    --text-muted: #a29db8;
+    --track: #2f2c3d;
+    --shadow-card: 0 8px 28px rgb(0 0 0 / 0.45);
+    --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.6);
+    --active: #a497ff;
+    --active-soft: #3b3560;
+    --idle: #ffa25c;
+    --idle-text: #ffb27a;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
