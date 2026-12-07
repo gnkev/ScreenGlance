@@ -32,7 +32,8 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTI
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, WS_CAPTION, WS_EX_TOOLWINDOW,
+    IsWindowVisible, SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindow, ShowWindowAsync, WS_CAPTION,
+    WS_EX_TOOLWINDOW,
 };
 use ::windows::core::{BOOL, PWSTR};
 
@@ -70,16 +71,7 @@ impl WinPlatform {
 
 impl Platform for WinPlatform {
     fn foreground(&mut self) -> Option<ForegroundWindow> {
-        // SAFETY: no arguments; returns a possibly-null window handle.
-        let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.is_invalid() {
-            return None;
-        }
-        let pid = window_pid(hwnd);
-        let mut exe = exe_path_of(pid)?;
-        if is_frame_host(&exe) {
-            exe = exe_path_of(frame_child_pid(hwnd, pid)?)?;
-        }
+        let (hwnd, exe) = foreground_exe()?;
         Some(ForegroundWindow {
             exe,
             class: class_name(hwnd),
@@ -189,6 +181,56 @@ impl Platform for WinPlatform {
         }
         exes
     }
+
+    fn minimize_foreground(&mut self, exe: &str) -> bool {
+        match foreground_exe() {
+            Some((hwnd, front)) if front.eq_ignore_ascii_case(exe) => {
+                // Async: a frozen app can't make us wait. For Store apps this
+                // is the frame window, which is what minimizes the app.
+                // SAFETY: a window handle from GetForegroundWindow.
+                unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) }.as_bool()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The window in front and the exe that really owns it (for Store apps, the
+/// app inside the ApplicationFrameHost frame).
+fn foreground_exe() -> Option<(HWND, String)> {
+    // SAFETY: no arguments; returns a possibly-null window handle.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let pid = window_pid(hwnd);
+    let mut exe = exe_path_of(pid)?;
+    if is_frame_host(&exe) {
+        exe = exe_path_of(frame_child_pid(hwnd, pid)?)?;
+    }
+    Some((hwnd, exe))
+}
+
+/// Centre of the window in front, in physical pixels: alerts appear on the
+/// monitor you're looking at.
+pub fn foreground_center() -> Option<(i32, i32)> {
+    // SAFETY: plain queries; `rect` is a correctly sized out-parameter.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect).ok()?;
+        Some(((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2))
+    }
+}
+
+/// Shows a window without activating it, so it doesn't take the keyboard
+/// from whatever you're typing in.
+pub fn show_without_focus(hwnd: HWND) {
+    // SAFETY: a window handle owned by this process.
+    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
 }
 
 fn is_frame_host(exe: &str) -> bool {

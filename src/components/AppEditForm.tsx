@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 import { api } from "../lib/api";
 import { CATEGORIES } from "../lib/categories";
 import type { AppInfo, Category } from "../types/api";
-import styles from "./AppEditForm.module.css";
+import styles from "./Form.module.css";
 
 interface Props {
   app: AppInfo;

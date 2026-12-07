@@ -1,0 +1,33 @@
+.track {
+  display: block;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--track);
+  overflow: hidden;
+}
+
+.track[data-size="large"] {
+  height: 14px;
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ok);
+  transition: background 0.4s;
+}
+
+.fill[data-level="warn"] {
+  background: var(--warn);
+}
+
+.fill[data-level="danger"] {
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill {
+    transition: none;
+  }
+}

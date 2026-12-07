@@ -2,10 +2,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./App.module.css";
 import { Sidebar } from "./components/Sidebar";
+import { reloadLimits, startLimits } from "./lib/limits";
 import { startLiveUsage, useLive } from "./lib/liveUsage";
 import { NavigationContext, type Route, routeKey } from "./lib/navigation";
 import { AppDetailScreen } from "./screens/AppDetailScreen";
 import { AppsScreen } from "./screens/AppsScreen";
+import { LimitsScreen } from "./screens/LimitsScreen";
 import { TodayScreen } from "./screens/TodayScreen";
 import { WeekScreen } from "./screens/WeekScreen";
 
@@ -13,9 +15,15 @@ export default function App() {
   const [history, setHistory] = useState<Route[]>([{ name: "today" }]);
   const route = history[history.length - 1];
   const error = useLive((s) => s.error);
+  const day = useLive((s) => s.day);
   const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => startLiveUsage(), []);
+  useEffect(() => startLimits(), []);
+  // Time added to limits is per day: re-read them when the day changes.
+  useEffect(() => {
+    if (day) void reloadLimits();
+  }, [day]);
 
   const navigate = useCallback((next: Route) => {
     // Sidebar destinations start a fresh history; an app detail stacks on top.
@@ -46,6 +54,7 @@ export default function App() {
               {route.name === "today" && <TodayScreen />}
               {route.name === "week" && <WeekScreen />}
               {route.name === "apps" && <AppsScreen />}
+              {route.name === "limits" && <LimitsScreen />}
               {route.name === "app" && <AppDetailScreen appId={route.appId} />}
             </motion.div>
           </AnimatePresence>

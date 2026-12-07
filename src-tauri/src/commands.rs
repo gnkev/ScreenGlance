@@ -12,12 +12,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use rusqlite::Connection;
-use serde::Serialize;
-use tauri::State;
+use rusqlite::{Connection, ErrorCode};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
+use crate::alerts::Alerts;
+use crate::db::limits as limit_db;
 use crate::db::queries::{self, AppEdit, AppInfo, AppTotal};
 use crate::identity::categories;
+use crate::limits::{EVERY_DAY, Limit, LimitAlert, Scope};
 use crate::summary::{self, CategorySec, DaySummary, HourBucket};
 use crate::timeline::{self, DayWindow, Span, TimelineDay};
 use crate::tracker::day::{DayClock, SystemZone};
@@ -33,6 +36,12 @@ const FLUSH_WAIT: Duration = Duration::from_secs(2);
 const MAX_RANGE_DAYS: i64 = 400;
 const DAY_FORMAT: &str = "%Y-%m-%d";
 const MAX_NAME_CHARS: usize = 80;
+/// Longest limit: a whole day.
+const MAX_LIMIT_MINUTES: i64 = 24 * 60;
+/// Most time "Add time" can add at once.
+const MAX_EXTRA_MINUTES: i64 = 4 * 60;
+/// Tells every window that limits or their added time changed.
+const LIMITS_CHANGED: &str = "limits:changed";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -252,6 +261,7 @@ pub fn update_app(
     category: Option<String>,
     hidden: Option<bool>,
     db: State<'_, Db>,
+    tracker: State<'_, TrackerHandle>,
 ) -> Result<(), String> {
     let custom_name = custom_name.map(|name| {
         let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
@@ -269,7 +279,11 @@ pub fn update_app(
         hidden,
     };
     match queries::update_app(&mut lock(&db.0), app_id, &edit) {
-        Ok(true) => Ok(()),
+        Ok(true) => {
+            // Category and hidden feed into limits.
+            tracker.limits_changed();
+            Ok(())
+        }
         Ok(false) => Err(format!("no app with id {app_id}")),
         Err(e) => Err(db_error(e)),
     }
@@ -340,6 +354,177 @@ impl VisibleSpans {
         }
         Ok(times)
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitInfo {
+    id: i64,
+    scope: &'static str,
+    /// App id (as text), category name, or `None` for the whole PC.
+    target: Option<String>,
+    /// For app limits: the app's name, icon and category.
+    app: Option<AppInfo>,
+    minutes: i64,
+    /// Minutes added today with "5 more minutes" or "Add 30 min".
+    extra_minutes: i64,
+    /// Monday is bit 0, Sunday bit 6.
+    days_mask: i64,
+    mode: &'static str,
+    enabled: bool,
+}
+
+/// A limit as the UI sends it; `id` is `None` for a new one.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitInput {
+    id: Option<i64>,
+    scope: String,
+    target: Option<String>,
+    minutes: i64,
+    days_mask: i64,
+    mode: String,
+    enabled: bool,
+}
+
+/// Every limit, with time added today. The UI fills the bars from live usage.
+#[tauri::command(async)]
+pub fn list_limits(db: State<'_, Db>, clock: State<'_, Clock>) -> Result<Vec<LimitInfo>, String> {
+    let conn = lock(&db.0);
+    let extra = limit_db::extra_minutes(&conn, &today_key(&clock)).map_err(db_error)?;
+    let mut apps = queries::app_infos_by_id(&conn).map_err(db_error)?;
+    let limits = limit_db::list(&conn).map_err(db_error)?;
+    Ok(limits
+        .into_iter()
+        .map(|limit| LimitInfo {
+            id: limit.id,
+            scope: limit.scope.kind(),
+            target: limit.scope.target(),
+            app: match limit.scope {
+                Scope::App(id) => apps.remove(&id),
+                _ => None,
+            },
+            minutes: limit.minutes,
+            extra_minutes: extra.get(&limit.id).copied().unwrap_or(0),
+            days_mask: limit.days_mask,
+            mode: if limit.strict { "strict" } else { "gentle" },
+            enabled: limit.enabled,
+        })
+        .collect())
+}
+
+/// Creates or edits a limit and returns its id.
+#[tauri::command(async)]
+pub fn upsert_limit(
+    limit: LimitInput,
+    app: AppHandle,
+    db: State<'_, Db>,
+    clock: State<'_, Clock>,
+    tracker: State<'_, TrackerHandle>,
+) -> Result<i64, String> {
+    let scope = Scope::from_parts(&limit.scope, limit.target.as_deref())
+        .ok_or_else(|| format!("invalid limit on {} {:?}", limit.scope, limit.target))?;
+    if !(1..=MAX_LIMIT_MINUTES).contains(&limit.minutes) {
+        return Err("A limit must be between 1 minute and 24 hours.".into());
+    }
+    if !(1..=EVERY_DAY).contains(&limit.days_mask) {
+        return Err("Pick at least one day.".into());
+    }
+    let strict = match limit.mode.as_str() {
+        "gentle" => false,
+        "strict" => true,
+        other => return Err(format!("unknown mode '{other}'")),
+    };
+    if strict && scope == Scope::Total {
+        return Err("Strict mode is for app and category limits only.".into());
+    }
+    let mut conn = lock(&db.0);
+    match &scope {
+        Scope::App(id) => {
+            if queries::app_info(&conn, *id).map_err(db_error)?.is_none() {
+                return Err(format!("no app with id {id}"));
+            }
+        }
+        Scope::Category(category) if !categories::is_valid(category) => {
+            return Err(format!("unknown category '{category}'"));
+        }
+        _ => {}
+    }
+    let limit = Limit {
+        id: limit.id.unwrap_or(0),
+        scope,
+        minutes: limit.minutes,
+        days_mask: limit.days_mask,
+        strict,
+        enabled: limit.enabled,
+    };
+    let id = limit_db::save(&mut conn, &limit, &today_key(&clock)).map_err(|e| match &e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::ConstraintViolation => {
+            match limit.scope {
+                Scope::Total => "There's already a limit for the whole PC.".to_owned(),
+                _ => "That already has a limit; edit it instead.".to_owned(),
+            }
+        }
+        rusqlite::Error::QueryReturnedNoRows => format!("no limit with id {}", limit.id),
+        _ => db_error(e),
+    })?;
+    drop(conn);
+    limits_changed(&app, &tracker);
+    Ok(id)
+}
+
+#[tauri::command(async)]
+pub fn delete_limit(
+    limit_id: i64,
+    app: AppHandle,
+    db: State<'_, Db>,
+    tracker: State<'_, TrackerHandle>,
+) -> Result<(), String> {
+    let deleted = limit_db::delete(&lock(&db.0), limit_id).map_err(db_error)?;
+    if !deleted {
+        return Err(format!("no limit with id {limit_id}"));
+    }
+    limits_changed(&app, &tracker);
+    Ok(())
+}
+
+/// Adds time to a limit for today ("5 more minutes", "Add 30 min").
+#[tauri::command(async)]
+pub fn snooze_limit(
+    limit_id: i64,
+    minutes: i64,
+    app: AppHandle,
+    db: State<'_, Db>,
+    clock: State<'_, Clock>,
+    tracker: State<'_, TrackerHandle>,
+) -> Result<(), String> {
+    if !(1..=MAX_EXTRA_MINUTES).contains(&minutes) {
+        return Err(format!("can't add {minutes} minutes"));
+    }
+    let added = limit_db::add_time(&mut lock(&db.0), limit_id, &today_key(&clock), minutes)
+        .map_err(db_error)?;
+    if !added {
+        return Err(format!("no limit with id {limit_id}"));
+    }
+    log::info!("limit {limit_id}: {minutes} min added for today");
+    limits_changed(&app, &tracker);
+    Ok(())
+}
+
+/// The alert the calling toast or popup window should show.
+#[tauri::command]
+pub fn current_alert(window: WebviewWindow, alerts: State<'_, Alerts>) -> Option<LimitAlert> {
+    alerts.current(window.label())
+}
+
+fn limits_changed(app: &AppHandle, tracker: &TrackerHandle) {
+    tracker.limits_changed();
+    let _ = app.emit(LIMITS_CHANGED, ());
+}
+
+/// Today as stored with limits ("YYYY-MM-DD", respecting the day reset time).
+fn today_key(clock: &Clock) -> String {
+    clock.0.day_of(unix_now()).format(DAY_FORMAT).to_string()
 }
 
 /// The days `from..=to` with their start and end times.

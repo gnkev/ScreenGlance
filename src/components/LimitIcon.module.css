@@ -1,0 +1,12 @@
+.badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: #fff;
+  font-weight: 900;
+}
+
+.badge[data-pc] {
+  background: var(--active-soft);
+  color: var(--active);
+}

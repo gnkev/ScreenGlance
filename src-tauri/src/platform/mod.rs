@@ -43,6 +43,9 @@ pub trait Platform {
     fn processes(&mut self) -> Vec<ProcInfo>;
     /// Exe paths that currently own a visible top-level app window.
     fn windowed_exes(&mut self) -> HashSet<String>;
+    /// Minimizes the window in front if it still belongs to `exe` (strict
+    /// limits). Returns whether it asked Windows to.
+    fn minimize_foreground(&mut self, exe: &str) -> bool;
 }
 
 /// `C:\Program Files\App\App.exe` → `App.exe`.
