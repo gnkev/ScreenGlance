@@ -1,6 +1,6 @@
 [package]
 name = "screenglance"
-version = "0.8.0-beta"
+version = "0.8.1-beta"
 description = "Privacy-first, local-only screen time tracker for Windows"
 authors = ["ScreenGlance contributors"]
 edition = "2024"

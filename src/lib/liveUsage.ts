@@ -23,6 +23,8 @@ export interface LiveState {
   startTs: number;
   endTs: number;
   totals: Usage;
+  /** How long the PC has been on today (idle and locked included). */
+  pcOnSec: number;
   /** Today's usage per app id. */
   usage: ReadonlyMap<number, Usage>;
   /** App ids with any usage today, most used first. */
@@ -41,6 +43,7 @@ let state: LiveState = {
   startTs: 0,
   endTs: 0,
   totals: EMPTY_USAGE,
+  pcOnSec: 0,
   usage: new Map(),
   order: [],
   apps: new Map(),
@@ -103,6 +106,7 @@ function applySummary(summary: TodaySummary) {
     apps,
     order: orderOf(usage, state.order),
     totals: sumUsage(usage),
+    pcOnSec: summary.pcOnSec,
     status: summary.status,
     error: null,
   });
@@ -129,6 +133,7 @@ function applyTick(tick: UsageTick) {
     return;
   }
   const patch: Partial<LiveState> = { status: tick.status };
+  if (tick.pcOnSec !== state.pcOnSec) patch.pcOnSec = tick.pcOnSec;
   if (
     tick.foreground?.appId !== state.foreground?.appId ||
     tick.foreground?.name !== state.foreground?.name

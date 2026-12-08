@@ -58,6 +58,9 @@ pub struct TodaySummary {
     total_active_sec: i64,
     total_idle_sec: i64,
     total_launches: i64,
+    /// How long the PC has been on today: awake, idle and locked time
+    /// included, whatever was in front. Separate from the apps' totals.
+    pc_on_sec: i64,
     /// Apps used today, most used first. Hidden apps are left out.
     apps: Vec<AppTotal>,
     status: TrackerStatus,
@@ -73,7 +76,10 @@ pub fn get_today_summary(
     tracker.flush(FLUSH_WAIT);
     let today = clock.0.day_of(unix_now());
     let (start, end) = clock.0.day_range(today);
-    let apps = queries::app_totals(&lock(&db.0), start, end).map_err(db_error)?;
+    let conn = lock(&db.0);
+    let apps = queries::app_totals(&conn, start, end).map_err(db_error)?;
+    let pc_on_sec = queries::pc_on_sec(&conn, start, end).map_err(db_error)?;
+    drop(conn);
     Ok(TodaySummary {
         day: today.format(DAY_FORMAT).to_string(),
         start_ts: start,
@@ -81,6 +87,7 @@ pub fn get_today_summary(
         total_active_sec: apps.iter().map(|a| a.active_sec).sum(),
         total_idle_sec: apps.iter().map(|a| a.idle_sec).sum(),
         total_launches: apps.iter().map(|a| a.launches).sum(),
+        pc_on_sec,
         apps,
         status: tracker.status(),
     })
@@ -115,6 +122,11 @@ pub struct RangeSummary {
     total_active_sec: i64,
     total_idle_sec: i64,
     total_launches: i64,
+    /// How long the PC was on over the range (see [`TodaySummary`]).
+    total_pc_on_sec: i64,
+    /// The same per day, in the order of `days`; `None` for days before
+    /// ScreenGlance started recording it.
+    pc_on: Vec<Option<i64>>,
     days: Vec<DaySummary>,
     /// Active time per category over the whole range.
     categories: Vec<CategorySec>,
@@ -142,6 +154,7 @@ pub fn get_range_summary(
     let spans = VisibleSpans::load(&conn, start - timeline::LOOKBACK_SEC, end)?;
     let launches = spans.visible_launches(&conn, start, end)?;
     let apps = queries::app_totals(&conn, start, end).map_err(db_error)?;
+    let pc_on = pc_on_by_day(&conn, &windows)?;
     drop(conn);
 
     let days = summary::daily(
@@ -155,10 +168,27 @@ pub fn get_range_summary(
         total_active_sec: days.iter().map(|d| d.active_sec).sum(),
         total_idle_sec: days.iter().map(|d| d.idle_sec).sum(),
         total_launches: days.iter().map(|d| d.launches).sum(),
+        total_pc_on_sec: pc_on.iter().flatten().sum(),
+        pc_on,
         categories: summary::category_totals(&days),
         days,
         apps,
     })
+}
+
+/// "PC on" seconds for each day; `None` for days that ended before the
+/// first recorded span (the feature didn't exist yet, so 0 would mislead).
+fn pc_on_by_day(conn: &Connection, windows: &[DayWindow]) -> Result<Vec<Option<i64>>, String> {
+    let since = queries::pc_on_since(conn).map_err(db_error)?;
+    windows
+        .iter()
+        .map(|w| match since {
+            Some(since) if w.end > since => queries::pc_on_sec(conn, w.start, w.end)
+                .map(Some)
+                .map_err(db_error),
+            _ => Ok(None),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]

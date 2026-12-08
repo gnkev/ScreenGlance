@@ -73,7 +73,7 @@ function WeekView({ anchor, today, isCurrent, onAnchor, onToday }: ViewProps) {
   const elapsed = summary ? summary.days.filter((d) => d.day <= today).length : 0;
   const comparison = summary && last ? compare(summary, last, elapsed) : null;
 
-  const bars: Bar[] = (summary?.days ?? []).map((day) => ({
+  const bars: Bar[] = (summary?.days ?? []).map((day, i) => ({
     key: day.day,
     label: dayLabel(day.day),
     highlight: day.day === today,
@@ -82,7 +82,7 @@ function WeekView({ anchor, today, isCurrent, onAnchor, onToday }: ViewProps) {
       value: day.categories.find((c) => c.category === category)?.sec ?? 0,
       color: CATEGORY_COLORS[category],
     })),
-    tooltip: dayTooltip(day),
+    tooltip: dayTooltip(day, summary?.pcOn[i] ?? null),
   }));
   const topSec = summary?.apps[0]?.activeSec ?? 0;
   const categoryTotal = summary?.categories.reduce((sum, c) => sum + c.sec, 0) ?? 0;
@@ -149,6 +149,11 @@ function WeekView({ anchor, today, isCurrent, onAnchor, onToday }: ViewProps) {
           </span>
         </div>
         <Stat label="Launches" value={summary?.totalLaunches ?? 0} kind="count" />
+        <Stat
+          label="PC on"
+          value={summary?.totalPcOnSec ?? 0}
+          note="idle and locked time included"
+        />
       </div>
 
       <Card title="Day by day">
@@ -225,15 +230,17 @@ function compare(summary: RangeSummary, last: RangeSummary, elapsed: number) {
   return { delta: sum(summary.days) - before };
 }
 
-function dayTooltip(day: DaySummary) {
+/** `pcOnSec`: how long the PC was on that day; null before it was recorded. */
+function dayTooltip(day: DaySummary, pcOnSec: number | null) {
   return {
     kind: "active" as const,
     title: dayLabel(day.day),
     subtitle:
-      day.activeSec === 0
+      (day.activeSec === 0
         ? "Nothing tracked"
         : `${formatDuration(day.activeSec)} active` +
-          (day.idleSec > 0 ? ` · ${formatDuration(day.idleSec)} idle` : ""),
+          (day.idleSec > 0 ? ` · ${formatDuration(day.idleSec)} idle` : "")) +
+      (pcOnSec ? ` · PC on ${formatDuration(pcOnSec)}` : ""),
     lines: [...day.categories]
       .sort((a, b) => b.sec - a.sec)
       .map((c) => ({
