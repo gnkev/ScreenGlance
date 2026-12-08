@@ -6,7 +6,7 @@ A fun, privacy-first screen time tracker for Windows 10 and 11.
 rounded, bubbly dashboard with daily limits and a desktop widget.** Everything stays on your PC:
 no accounts, no telemetry, no network connections.
 
-> **Status: beta (v0.8.0-beta).** Works day-to-day on the author's Windows 11 setup, but it
+> **Status: beta (v0.8.1-beta).** Works day-to-day on the author's Windows 11 setup, but it
 > hasn't been tested widely (Windows 10, other hardware, many apps and games). The numbers need
 > testing over time to confirm they're accurate; treat them as estimates. See
 > [Known limitations](#known-limitations).
@@ -43,6 +43,9 @@ Windows" entry to the new place.
   (Games, Coding, Social, Browsing, Entertainment, Productivity, Other) that you can change.
 - **Today:** screen time by category, top apps, an hour-by-hour chart and a timeline of the day.
   Numbers tick up live while the dashboard is open.
+- **PC on:** how long the computer was on each day, whatever was open. Idle and locked time
+  count; sleep, shut-down and paused time don't. It's a tally of its own, shown on Today and
+  Week (and in each day's tooltip); app screen time is never taken from it.
 - **Week:** day-by-day bars by category, comparison with last week, top apps and categories, and
   a month and year history.
 - **Apps:** every app seen, with a 30-day history and options to rename, recategorize, hide it
@@ -127,7 +130,7 @@ ScreenGlance makes **no network connections** and collects no telemetry. Everyth
 on your PC:
 
 - `%AppData%\ScreenGlance\data.db`: app names, program paths and categories; when each app was in
-  front, idle periods, launches, limits, and your settings.
+  front, idle periods, launches, when the PC was on, limits, and your settings.
 - `%AppData%\ScreenGlance\icons\`: app icons, copied from the programs, and in `custom\`
   the pictures you picked as icons.
 - `%AppData%\ScreenGlance\logs\screenglance.log` (rotated at 2 MB, last 5 kept): diagnostics,

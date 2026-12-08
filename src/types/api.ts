@@ -72,6 +72,9 @@ export interface TodaySummary {
   totalActiveSec: number;
   totalIdleSec: number;
   totalLaunches: number;
+  /** How long the PC has been on today: idle and locked time included,
+      whatever was open. Separate from (never subtracted from) app time. */
+  pcOnSec: number;
   /** Apps used today, most used first; hidden apps left out. */
   apps: AppTotal[];
   status: TrackerStatus;
@@ -110,6 +113,10 @@ export interface RangeSummary {
   totalActiveSec: number;
   totalIdleSec: number;
   totalLaunches: number;
+  /** How long the PC was on over the range (see `TodaySummary.pcOnSec`). */
+  totalPcOnSec: number;
+  /** The same per day, in the order of `days`; null before it was recorded. */
+  pcOn: (number | null)[];
   days: DaySummary[];
   categories: CategorySec[];
   apps: AppTotal[];
@@ -144,6 +151,7 @@ export interface UsageTick {
   day: string;
   totalActiveSec: number;
   totalIdleSec: number;
+  pcOnSec: number;
   foreground: ForegroundApp | null;
   apps: AppUsage[];
   status: TrackerStatus;

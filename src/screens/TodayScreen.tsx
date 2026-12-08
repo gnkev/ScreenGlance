@@ -54,6 +54,7 @@ function TotalCard() {
   const usage = useLive((s) => s.usage);
   const apps = useLive((s) => s.apps);
   const totals = useLive((s) => s.totals);
+  const pcOnSec = useLive((s) => s.pcOnSec);
 
   const categories = useMemo(() => {
     const sums = new Map<Category, number>();
@@ -88,6 +89,14 @@ function TotalCard() {
           </motion.li>
         ))}
       </ul>
+      <p
+        className={today.pcOn}
+        title="Counted separately: app times aren’t taken from it. Sleep, shut-down and paused time don’t count."
+      >
+        <span>PC on today</span>
+        <strong>{formatDuration(pcOnSec)}</strong>
+        <small>includes idle and locked time</small>
+      </p>
     </Card>
   );
 }

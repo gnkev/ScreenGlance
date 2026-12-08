@@ -5,6 +5,7 @@
 
 pub mod day;
 pub mod ignore;
+pub mod pc_on;
 pub mod session;
 pub mod writer;
 
@@ -28,6 +29,7 @@ use crate::platform::{Platform, SystemEvent, exe_file_name};
 use crate::{lock, unix_now};
 use day::{DayBoundaries, DayClock, SystemZone};
 use ignore::IgnoreRules;
+use pc_on::PcOnTracker;
 use session::{Block, Observation, SessionTracker};
 use writer::Writer;
 
@@ -101,6 +103,8 @@ pub struct UsageTick {
     pub day: String,
     pub total_active_sec: i64,
     pub total_idle_sec: i64,
+    /// How long the PC has been on today (idle and locked time included).
+    pub pc_on_sec: i64,
     pub foreground: Option<ForegroundApp>,
     pub apps: Vec<AppUsage>,
     pub status: TrackerStatus,
@@ -231,6 +235,7 @@ fn supervise<P: Platform>(mut worker: Worker<P>, rx: &Receiver<TrackerMsg>) {
 struct SavedUsage {
     day: NaiveDate,
     usage: HashMap<i64, Usage>,
+    pc_on_sec: i64,
     hidden: HashSet<i64>,
     categories: Categories,
 }
@@ -260,6 +265,7 @@ struct Worker<P> {
     idle_threshold: i64,
     ignore: IgnoreRules,
     sessions: SessionTracker<DayClock<SystemZone>>,
+    pc_on: PcOnTracker<DayClock<SystemZone>>,
     launches: LaunchDetector,
     writer: Writer,
     ticks: u64,
@@ -297,6 +303,7 @@ impl<P: Platform> Worker<P> {
         Self {
             platform,
             sessions: SessionTracker::new(config.clock, config.idle_threshold_sec, MAX_GAP_SEC),
+            pc_on: PcOnTracker::new(config.clock, MAX_GAP_SEC),
             launches: LaunchDetector::new(LAUNCH_WINDOW_GRACE_SEC),
             conn,
             clock: config.clock,
@@ -331,6 +338,9 @@ impl<P: Platform> Worker<P> {
             sessions.set_blocked(now, Block::Locked, true);
         }
         self.sessions = sessions;
+        let mut pc_on = PcOnTracker::new(self.clock, MAX_GAP_SEC);
+        pc_on.set_paused(now, self.paused_until.is_some());
+        self.pc_on = pc_on;
         self.launches = LaunchDetector::new(LAUNCH_WINDOW_GRACE_SEC);
         self.writer.forget_open_rows();
     }
@@ -381,11 +391,16 @@ impl<P: Platform> Worker<P> {
                     }
                     SystemEvent::Suspending => {
                         self.sessions.set_blocked(now, Block::Suspended, true);
+                        self.pc_on.set_suspended(now, true);
                         self.flush(now);
                     }
-                    SystemEvent::Resumed => self.sessions.set_blocked(now, Block::Suspended, false),
+                    SystemEvent::Resumed => {
+                        self.sessions.set_blocked(now, Block::Suspended, false);
+                        self.pc_on.set_suspended(now, false);
+                    }
                     SystemEvent::EndingSession => {
                         self.sessions.end_all(now);
+                        self.pc_on.end_all(now);
                         self.flush(now);
                     }
                 }
@@ -398,8 +413,9 @@ impl<P: Platform> Worker<P> {
                     PauseRequest::Resume => None,
                 };
                 log::info!("pause: {request:?}");
-                self.sessions
-                    .set_blocked(now, Block::Paused, self.paused_until.is_some());
+                let paused = self.paused_until.is_some();
+                self.sessions.set_blocked(now, Block::Paused, paused);
+                self.pc_on.set_paused(now, paused);
             }
             TrackerMsg::Flush(done) => {
                 self.flush(now);
@@ -439,8 +455,10 @@ impl<P: Platform> Worker<P> {
         if self.paused_until.is_some_and(|until| now >= until) {
             self.paused_until = None;
             self.sessions.set_blocked(now, Block::Paused, false);
+            self.pc_on.set_paused(now, false);
             log::info!("pause ended");
         }
+        self.pc_on.tick(now);
 
         let app = self.observe_foreground();
         let fullscreen = app.is_some() && self.platform.foreground_is_fullscreen();
@@ -487,8 +505,10 @@ impl<P: Platform> Worker<P> {
 
     fn flush(&mut self, now: i64) {
         self.writer.queue_records(self.sessions.take_finished());
+        self.writer.queue_pc_on(self.pc_on.take_finished());
         let open = self.sessions.open_records(now);
-        if let Err(e) = self.writer.flush(&mut self.conn, &open, now) {
+        let pc_open = self.pc_on.open_span(now);
+        if let Err(e) = self.writer.flush(&mut self.conn, &open, pc_open, now) {
             log::error!("could not save usage data (will retry): {e}");
         }
         let created = self.writer.take_created_apps();
@@ -502,6 +522,7 @@ impl<P: Platform> Worker<P> {
     fn shutdown(&mut self) {
         let now = unix_now();
         self.sessions.end_all(now);
+        self.pc_on.end_all(now);
         self.flush(now);
         log::info!("tracker stopped; data saved");
     }
@@ -537,7 +558,8 @@ impl<P: Platform> Worker<P> {
             self.check_limits(now, day, &usage);
         }
         if self.live {
-            self.publish_usage(day, usage);
+            let pc_on_sec = self.today_pc_on(now, day);
+            self.publish_usage(day, usage, pc_on_sec);
         }
     }
 
@@ -562,6 +584,7 @@ impl<P: Platform> Worker<P> {
                 Ok(SavedUsage {
                     day,
                     usage,
+                    pc_on_sec: queries::pc_on_sec(conn, start, end)?,
                     hidden: queries::hidden_app_ids(conn)?,
                     categories: queries::app_categories(conn)?,
                 })
@@ -717,7 +740,22 @@ impl<P: Platform> Worker<P> {
     }
 
     /// Sends a [`UsageTick`] with the apps that changed since the last one.
-    fn publish_usage(&mut self, day: NaiveDate, usage: HashMap<i64, Usage>) {
+    /// How long the PC has been on today, to the second (after
+    /// [`Self::today_usage`] has read today's saved numbers).
+    fn today_pc_on(&self, now: i64, day: NaiveDate) -> i64 {
+        let (start, end) = self.clock.day_range(day);
+        let saved = self
+            .saved_usage
+            .as_ref()
+            .filter(|s| s.day == day)
+            .map_or(0, |s| s.pc_on_sec);
+        saved
+            + self
+                .writer
+                .unsaved_pc_on(self.pc_on.open_span(now), start, end)
+    }
+
+    fn publish_usage(&mut self, day: NaiveDate, usage: HashMap<i64, Usage>, pc_on_sec: i64) {
         self.publish_status();
         let foreground = self
             .sessions
@@ -749,6 +787,7 @@ impl<P: Platform> Worker<P> {
             day: day.format("%Y-%m-%d").to_string(),
             total_active_sec: usage.values().map(|u| u.active_sec).sum(),
             total_idle_sec: usage.values().map(|u| u.idle_sec).sum(),
+            pc_on_sec,
             foreground,
             apps,
             status: lock(&self.status).clone(),

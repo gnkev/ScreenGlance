@@ -304,6 +304,43 @@ pub fn delete_record(conn: &Connection, kind: RecordKind, row: i64) -> rusqlite:
     Ok(())
 }
 
+pub fn insert_pc_on(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO pc_on (start_ts, end_ts) VALUES (?1, ?2)",
+        params![start, end],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn update_pc_on_end(conn: &Connection, row: i64, end: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE pc_on SET end_ts = ?2 WHERE id = ?1",
+        params![row, end],
+    )?;
+    Ok(())
+}
+
+pub fn delete_pc_on(conn: &Connection, row: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM pc_on WHERE id = ?1", [row])?;
+    Ok(())
+}
+
+/// Seconds the PC was on in `[start, end)`. Rows never cross a day
+/// boundary, so for a day range the start decides which day a row is in.
+pub fn pc_on_sec(conn: &Connection, start: i64, end: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(end_ts - start_ts), 0) FROM pc_on
+         WHERE start_ts >= ?1 AND start_ts < ?2",
+        params![start, end],
+        |row| row.get(0),
+    )
+}
+
+/// When "PC on" was first recorded; `None` before the first span.
+pub fn pc_on_since(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row("SELECT MIN(start_ts) FROM pc_on", [], |row| row.get(0))
+}
+
 pub fn insert_launch(conn: &Connection, app_id: i64, ts: i64) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO launches (app_id, ts) VALUES (?1, ?2)",

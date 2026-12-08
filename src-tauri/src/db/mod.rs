@@ -44,6 +44,7 @@ pub fn wipe(conn: &mut Connection, settings: bool) -> rusqlite::Result<()> {
         "launches",
         "idle_periods",
         "sessions",
+        "pc_on",
         "apps",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
@@ -80,9 +81,10 @@ mod tests {
         )
         .unwrap();
         queries::set_setting(&conn, "theme", "dark").unwrap();
+        queries::insert_pc_on(&conn, 0, 60).unwrap();
 
         wipe(&mut conn, false).unwrap();
-        for table in ["sessions", "apps", "limits"] {
+        for table in ["sessions", "apps", "limits", "pc_on"] {
             assert_eq!(count(&conn, table), 0, "{table}");
         }
         assert_eq!(count(&conn, "settings"), 1);
