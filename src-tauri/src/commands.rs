@@ -660,7 +660,7 @@ fn parse_day(value: &str) -> Result<NaiveDate, String> {
 }
 
 /// The greeting and message for this part of the day (picked once, then
-/// the same until the part of the day changes).
+/// kept until the part of the day changes, with its numbers kept current).
 #[tauri::command(async)]
 pub fn get_daily_message(
     tracker: State<'_, TrackerHandle>,

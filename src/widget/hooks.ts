@@ -8,8 +8,11 @@ import type { DailyMessage, WidgetConfig } from "../types/api";
 export const MARGIN = 12;
 const NARROW = 264;
 const WIDE = 344;
-/** The message changes with the part of the day; checking every 5 min is plenty. */
-const MESSAGE_EVERY_MS = 5 * 60_000;
+/**
+ * The message changes with the part of the day, and its numbers ("3h 50m and
+ * counting") with your stats; once a minute keeps them in step with the total.
+ */
+const MESSAGE_EVERY_MS = 60_000;
 /** OLED care: how often the widget drifts, and the offsets it cycles through. */
 const SHIFT_EVERY_MS = 5 * 60_000;
 const OFFSETS: readonly (readonly [number, number])[] = [
