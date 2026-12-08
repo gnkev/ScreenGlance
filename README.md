@@ -14,6 +14,30 @@ no accounts, no telemetry, no network connections.
 > **Use at your own risk.** The software is provided "as is", without warranty, and the author
 > accepts no liability for its use. Read the [DISCLAIMER](DISCLAIMER.md) before using it.
 
+## Screenshots
+
+![The Today dashboard: 4h 55m of screen time split by category, and top apps with their time and launch counts](docs/screenshots/today.png)
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/widget.png" alt="The desktop widget: a greeting, a daily message, today's total and the top three apps"><br>
+      <sub><b>Desktop widget.</b> A daily message, today's total and your top apps, right on the desktop.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/limit-popup.png" alt="The time's-up popup with buttons for 5 more minutes, add 30 minutes, or OK, I'm done"><br>
+      <sub><b>Time's up.</b> At 100% of a limit you choose: 5 more minutes, 30 more, or call it a day.</sub>
+    </td>
+  </tr>
+</table>
+
+![The Limits screen: a strict daily limit for Google Chrome with its bar almost full](docs/screenshots/limits.png)
+
+<p align="center">
+  <img src="docs/screenshots/limit-toast.png" alt="A toast notification: 3 min of Google Chrome left" width="460"><br>
+  <sub><b>Heads-up at 90%.</b> A toast tells you how much time is left before the limit.</sub>
+</p>
+
 ## Install
 
 1. Download `ScreenGlance-<version>-win-x64.zip` from the repository's **Releases** page, check its

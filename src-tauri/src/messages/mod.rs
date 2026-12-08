@@ -1,6 +1,7 @@
 //! The daily message (SPEC §11), built locally from templates; nothing is
 //! sent anywhere. A message is picked once per part of the day (morning,
-//! afternoon, evening, night) and saved, so it stays put until the next part.
+//! afternoon, evening, night) and saved, so it stays put until the next part;
+//! its numbers are filled in again each time, so they stay current.
 //!
 //! Picking: templates whose time of day and condition fit your stats, minus
 //! any used in the last 3 days, chosen at random weighted towards the more
@@ -204,38 +205,40 @@ pub fn pick(
     recent: &HashSet<String>,
     seed: u64,
 ) -> Option<(&'static str, String)> {
-    let fitting: Vec<_> = templates
+    let fitting: Vec<&Template> = templates
         .iter()
         .filter(|t| t.slots & slot.0 != 0)
-        .filter_map(|t| t.need.vars(stats).map(|vars| (t, vars)))
+        .filter(|t| t.need.vars(stats).is_some())
         .collect();
-    let fresh: Vec<_> = fitting
+    let fresh: Vec<&Template> = fitting
         .iter()
-        .filter(|(t, _)| !recent.contains(t.id))
+        .copied()
+        .filter(|t| !recent.contains(t.id))
         .collect();
-    let choices: Vec<_> = if fresh.is_empty() {
-        fitting.iter().collect()
-    } else {
-        fresh
-    };
-    let total: u64 = choices.iter().map(|(t, _)| t.need.weight()).sum();
+    let choices = if fresh.is_empty() { fitting } else { fresh };
+    let total: u64 = choices.iter().map(|t| t.need.weight()).sum();
     if total == 0 {
         return None;
     }
     let mut roll = SplitMix(seed).next() % total;
-    for (template, vars) in choices {
+    for template in choices {
         let weight = template.need.weight();
         if roll < weight {
-            let total_var = ("total", prose(stats.today_total));
-            let text = fill(
-                template.text,
-                vars.iter().chain(std::iter::once(&total_var)),
-            );
-            return Some((template.id, text));
+            return render(template, stats).map(|text| (template.id, text));
         }
         roll -= weight;
     }
     None
+}
+
+/// The template filled in from `stats`, or `None` if it doesn't fit them.
+fn render(template: &Template, stats: &Stats) -> Option<String> {
+    let vars = template.need.vars(stats)?;
+    let total = ("total", prose(stats.today_total));
+    Some(fill(
+        template.text,
+        vars.iter().chain(std::iter::once(&total)),
+    ))
 }
 
 fn fill<'a>(text: &str, vars: impl Iterator<Item = &'a (&'static str, String)>) -> String {
@@ -246,8 +249,12 @@ fn fill<'a>(text: &str, vars: impl Iterator<Item = &'a (&'static str, String)>) 
     out
 }
 
-/// Today's message for this part of the day: the saved one, or a new pick
-/// (saved, so it stays the same until the part of the day changes).
+/// Today's message for this part of the day. The template picked for it is
+/// saved and kept until the part of the day changes, but filled in again from
+/// `stats` each time, so its numbers stay current ("44 minutes and counting"
+/// becomes "3h 50m and counting"). If it stops being true (a "light day so
+/// far" that got busy, a favorite game that's no longer on top) another one
+/// is picked.
 pub fn daily(
     conn: &Connection,
     day: NaiveDate,
@@ -261,14 +268,31 @@ pub fn daily(
         text,
         slot: slot.name(),
     };
-    let saved: Option<String> = conn
+    let saved: Option<(String, String)> = conn
         .query_row(
-            "SELECT text FROM message_history WHERE day = ?1 AND slot = ?2",
+            "SELECT template, text FROM message_history WHERE day = ?1 AND slot = ?2",
             params![key, slot.name()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    if let Some(text) = saved {
+    // The fallback (or a template since removed) has nothing to fill in.
+    let saved = match saved {
+        Some((id, text)) => match TEMPLATES.iter().find(|t| t.id == id) {
+            Some(template) => Some((template, text)),
+            None => return Ok(message(text)),
+        },
+        None => None,
+    };
+    let stats = stats()?;
+    if let Some((template, old_text)) = saved
+        && let Some(text) = render(template, &stats)
+    {
+        if text != old_text {
+            conn.execute(
+                "UPDATE message_history SET text = ?3 WHERE day = ?1 AND slot = ?2",
+                params![key, slot.name(), text],
+            )?;
+        }
         return Ok(message(text));
     }
 
@@ -279,7 +303,6 @@ pub fn daily(
     let recent = stmt
         .query_map([since], |row| row.get(0))?
         .collect::<rusqlite::Result<HashSet<String>>>()?;
-    let stats = stats()?;
     let seed = fnv(format!("{key}/{}", slot.name()).as_bytes());
     let (id, text) = pick(TEMPLATES, &stats, slot, &recent, seed)
         .unwrap_or(("fallback", "Hello! Here's to a good day.".to_owned()));
@@ -499,8 +522,8 @@ mod tests {
         let morning = Slot::at_hour(9);
         let first = daily(&conn, day, morning, stats, 0).unwrap();
         assert_eq!(first.greeting, "Good morning");
-        // Same part of the day: the saved message, stats not even read.
-        let again = daily(&conn, day, morning, || panic!("not needed"), 0).unwrap();
+        // Same part of the day and stats: the same message.
+        let again = daily(&conn, day, morning, stats, 0).unwrap();
         assert_eq!(again, first);
 
         let used: Vec<String> = (0..6)
@@ -521,6 +544,58 @@ mod tests {
                 "repeat within 3 days: {used:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_saved_message_keeps_its_numbers_current() {
+        let conn = open_in_memory().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let save = |slot: &str, template: &str, text: &str| {
+            conn.execute(
+                "INSERT INTO message_history (day, slot, template, text, ts)
+                 VALUES ('2026-12-07', ?1, ?2, ?3, 0)",
+                params![slot, template, text],
+            )
+            .unwrap();
+        };
+        let saved_text = |slot: &str| -> (String, String) {
+            conn.query_row(
+                "SELECT template, text FROM message_history WHERE day = '2026-12-07' AND slot = ?1",
+                [slot],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let busy = || {
+            Ok(Stats {
+                today_total: 5 * 3600,
+                today_top: Some(app("Google Chrome", "Browsing", 3 * 3600 + 50 * 60)),
+                ..rich_stats()
+            })
+        };
+
+        // Picked at 44 minutes; read hours later, it says how long it is now.
+        save(
+            "evening",
+            "tt_any_2",
+            "Google Chrome is today's favorite: 44 minutes and counting.",
+        );
+        let evening = daily(&conn, day, Slot::at_hour(18), busy, 0).unwrap();
+        let expected = "Google Chrome is today's favorite: 3h 50m and counting.";
+        assert_eq!(evening.text, expected);
+        assert_eq!(saved_text("evening"), ("tt_any_2".into(), expected.into()));
+
+        // "Light day so far" stopped being true: another message replaces it.
+        save(
+            "afternoon",
+            "light_1",
+            "Light day so far: 47 minutes total. Nice.",
+        );
+        let afternoon = daily(&conn, day, Slot::at_hour(14), busy, 0).unwrap();
+        let (template, text) = saved_text("afternoon");
+        assert_ne!(template, "light_1");
+        assert_eq!(afternoon.text, text);
+        assert!(!text.contains("Light day"), "{text}");
     }
 
     #[test]
